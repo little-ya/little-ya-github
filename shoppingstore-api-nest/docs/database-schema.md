@@ -1,0 +1,388 @@
+# shopping_store 数据库设计
+
+> 从 `shopping_store.sql` 反解（Navicat 导出，源库 MySQL 5.7.43，含数据）
+
+**18** 张表，**3671** 条记录，字符集 `utf8mb4` / 排序规则 `utf8mb4_general_ci`
+
+## 总览
+
+| 表名 | 说明 | 字段 | 记录数 | 外键 |
+|---|---|---|---|---|
+| category_info | 社区帖子分类 | 5 | 7 | 0 |
+| comment_info | 帖子评论 | 8 | 2014 | 2 |
+| forget_admin_password | 管理员找回密码 | 6 | 0 | 0 |
+| order_detail_info | 订单明细 | 8 | 75 | 2 |
+| order_info | 订单 | 8 | 72 | 2 |
+| permission_info | 菜单/按钮权限（树形） | 13 | 45 | 0 |
+| photo_info | 商品图片 | 6 | 79 | 1 |
+| post_img_info | 帖子图片 | 6 | 351 | 1 |
+| post_info | 社区帖子 | 9 | 77 | 2 |
+| product_classfication | 商品分类 | 5 | 15 | 0 |
+| product_comment | 商品评价 | 8 | 5 | 3 |
+| product_info | 商品 | 9 | 44 | 1 |
+| role_info | 角色 | 5 | 8 | 0 |
+| role_permission_info | 角色-权限关联 | 6 | 535 | 2 |
+| shopping_car | 购物车 | 8 | 94 | 2 |
+| user_address | 收货地址 | 13 | 19 | 1 |
+| user_info | 用户/管理员 | 10 | 220 | 0 |
+| user_role_info | 用户-角色关联 | 6 | 11 | 2 |
+
+## ER 关系
+
+```mermaid
+erDiagram
+  comment_info }o--|| post_info : "post_id"
+  comment_info }o--|| user_info : "user_id"
+  order_detail_info }o--|| order_info : "order_id"
+  order_detail_info }o--|| product_info : "product_id"
+  order_info }o--|| user_info : "user_id"
+  order_info }o--|| user_address : "address_id"
+  photo_info }o--|| product_info : "product_id"
+  post_img_info }o--|| post_info : "post_id"
+  post_info }o--|| category_info : "category_id"
+  post_info }o--|| user_info : "user_id"
+  product_comment }o--|| product_info : "product_id"
+  product_comment }o--|| user_info : "user_id"
+  product_comment }o--|| order_info : "order_id"
+  product_info }o--|| product_classfication : "classfication_id"
+  role_permission_info }o--|| role_info : "role_id"
+  role_permission_info }o--|| permission_info : "permission_id"
+  shopping_car }o--|| product_info : "product_id"
+  shopping_car }o--|| user_info : "user_id"
+  user_address }o--|| user_info : "user_id"
+  user_role_info }o--|| user_info : "user_id"
+  user_role_info }o--|| role_info : "role_id"
+```
+
+## 表结构
+
+### category_info — 社区帖子分类（7 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `category_name` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### comment_info — 帖子评论（2014 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `comment_text` | longtext | 否 |  |  |
+| `user_id` | int(11) | 否 |  |  |
+| `post_id` | int(11) | 否 |  |  |
+| `is_show` | tinyint(1) | 否 | 1 |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；post_id(post_id)；user_id(user_id)
+
+**外键**：post_id → post_info.id；user_id → user_info.id
+
+### forget_admin_password — 管理员找回密码（0 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `random_temp` | varchar(36) | 否 |  |  |
+| `admin_id` | int(11) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_time` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### order_detail_info — 订单明细（75 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `order_id` | int(11) | 否 |  | 订单号 外键 |
+| `product_id` | int(11) | 否 |  | 商品id 外键 |
+| `product_count` | varchar(255) | 否 |  | 商品数量 |
+| `product_price` | decimal(10, 2) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；order_id(order_id)；product_id(product_id)
+
+**外键**：order_id → order_info.id；product_id → product_info.id
+
+### order_info — 订单（72 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `user_id` | int(11) | 否 |  | 用户id 外键 |
+| `address_id` | int(11) | 否 |  | 地址外键 |
+| `order_total_amount` | decimal(10, 2) | 否 |  |  |
+| `order_status` | varchar(255) | 否 |  | 订单状态 0待付款  1未发货 2发货 3退货 |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；user_id(user_id)；address_id(address_id)
+
+**外键**：user_id → user_info.id；address_id → user_address.id
+
+### permission_info — 菜单/按钮权限（树形）（45 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `permission_name` | varchar(255) | 否 |  | 权限名称 |
+| `permission_type` | int(11) | 否 |  | 0代表目录，1代表页面，2代表按钮 |
+| `permission_key` | varchar(255) | 否 |  | 权限标识 |
+| `icon` | varchar(255) | 是 | NULL | 图标 |
+| `route_path` | varchar(255) | 是 | NULL | 路由路径 |
+| `component_path` | varchar(255) | 是 | NULL | 组件路径 |
+| `parent_id` | int(11) | 否 |  | 父级路径 |
+| `sort` | int(11) | 否 | 0 | 排序 |
+| `marks` | varchar(255) | 是 | NULL | 权限备注 |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### photo_info — 商品图片（79 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `product_id` | int(11) | 否 |  | 外键 商品id |
+| `img_url` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；product_id(product_id)
+
+**外键**：product_id → product_info.id
+
+### post_img_info — 帖子图片（351 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `post_id` | int(11) | 否 |  |  |
+| `img_url` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；post_id(post_id)
+
+**外键**：post_id → post_info.id
+
+### post_info — 社区帖子（77 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `user_id` | int(11) | 否 |  |  |
+| `post_content` | longtext | 否 |  |  |
+| `category_id` | int(11) | 否 |  |  |
+| `praise` | longtext | 是 |  |  |
+| `hate` | longtext | 是 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；category_id(category_id)；user_id(user_id)
+
+**外键**：category_id → category_info.id；user_id → user_info.id
+
+### product_classfication — 商品分类（15 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `product_type` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### product_comment — 商品评价（5 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `product_id` | int(11) | 否 |  | 外键 商品id |
+| `user_id` | int(11) | 否 |  | 外键 用户id |
+| `order_id` | int(11) | 否 |  | 订单id 外键 |
+| `comment` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；product_id(product_id)；user_id(user_id)；order_id(order_id)
+
+**外键**：product_id → product_info.id；user_id → user_info.id；order_id → order_info.id
+
+### product_info — 商品（44 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `product_name` | varchar(255) | 否 |  |  |
+| `product_size` | varchar(255) | 否 |  |  |
+| `product_price` | decimal(10, 2) | 否 |  |  |
+| `product_detail` | varchar(255) | 否 |  | 商品详情 |
+| `classfication_id` | int(11) | 否 |  | 商品分类的id 外键 |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；classfication_id(classfication_id)
+
+**外键**：classfication_id → product_classfication.id
+
+### role_info — 角色（8 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `role_name` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### role_permission_info — 角色-权限关联（535 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `role_id` | int(11) | 否 |  |  |
+| `permission_id` | int(11) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；role_id(role_id)；permission_id(permission_id)
+
+**外键**：role_id → role_info.id；permission_id → permission_info.id
+
+### shopping_car — 购物车（94 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `product_id` | int(11) | 否 |  |  外键 商品id |
+| `user_id` | int(11) | 否 |  | 外键 用户id |
+| `selected` | int(11) | 否 | 0 | 0未选择，1是选中 |
+| `count` | int(11) | 否 |  | 数量 |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；product_id(product_id)；user_id(user_id)
+
+**外键**：product_id → product_info.id；user_id → user_info.id
+
+### user_address — 收货地址（19 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `receiver_name` | varchar(255) | 否 |  | 收货人姓名 |
+| `receiver_phone` | varchar(255) | 否 |  | 收货人电话 |
+| `is_default_address` | tinyint(1) | 否 |  | 是否为默认地址 1为是 0为否 |
+| `is_checked` | tinyint(1) | 否 |  |  |
+| `user_id` | int(11) | 否 |  | 用户id 外键 |
+| `province` | varchar(255) | 否 |  |  |
+| `city` | varchar(255) | 否 |  |  |
+| `area` | varchar(255) | 否 |  |  |
+| `address_detail` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；user_province(province)；user_city(city)；user_area(area)；user_address_detail(address_detail)；user_id(user_id)
+
+**外键**：user_id → user_info.id
+
+### user_info — 用户/管理员（220 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `account` | varchar(255) | 否 |  |  |
+| `password` | varchar(36) | 否 |  |  |
+| `nick_name` | varchar(255) | 否 |  |  |
+| `avatar` | varchar(255) | 否 |  |  |
+| `telephone` | varchar(255) | 否 |  |  |
+| `email` | varchar(255) | 否 |  |  |
+| `create_at` | datetime | 否 |  |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)
+
+### user_role_info — 用户-角色关联（11 行）
+
+| 字段 | 类型 | 允许空 | 默认 | 说明 |
+|---|---|---|---|---|
+| `id` | int(11) | 否 |  | 自增 |
+| `user_id` | int(11) | 否 |  |  |
+| `role_id` | int(11) | 否 |  |  |
+| `create_at` | datetime | 是 | NULL |  |
+| `update_at` | datetime | 是 | NULL |  |
+| `is_del` | tinyint(1) | 否 | 0 |  |
+
+**索引**：UNIQUE PRIMARY(id)；user_id(user_id)；role_id(role_id)
+
+**外键**：user_id → user_info.id；role_id → role_info.id
+
+## 发现的问题
+
+### 外键缺失
+- `permission_info.parent_id` 是自引用树结构，但没有外键，也没有索引；查某个节点的子节点会全表扫描
+- `forget_admin_password.admin_id` 指向 `user_info.id`，没有外键约束
+
+### 唯一约束（按业务规则确认）
+- 建议加：`permission_info.permission_key`（权限标识重复会导致鉴权错乱）、`role_info.role_name`、`category_info.category_name`
+- 待评估：`permission_info.permission_name` 没有唯一约束
+- 待评估：`product_info.product_name` 没有唯一约束
+- 待评估：`user_address.receiver_name` 没有唯一约束
+- 待评估：`user_address.receiver_phone` 没有唯一约束
+- 待评估：`user_info.nick_name` 没有唯一约束
+- 待评估：`user_info.email` 没有唯一约束
+
+### 其他
+- `product_info` 没有库存字段，下单时无法扣减库存，也无法防超卖
+- `order_info` 没有独立订单号，对外只能暴露自增 id，可被枚举
+- `order_info.order_status` 用 varchar 存数字状态，建议改 tinyint + 常量约定
+- `order_detail_info.product_count` 用 varchar 存数量，参与计算和排序会出错
+- `order_info` 缺少支付/发货/完成时间，无法统计履约时效
+- `post_info.praise` / `post_info.hate` 用 `longtext` 存点赞/点踩的用户列表，无法索引、无法统计、并发下会丢更新，应改为关联表
+- 全部 `datetime` 字段无时区语义，跨时区部署需要统一按 UTC 存取
+- `int(11)` 是旧版的显示宽度写法，MySQL 8.0.19+ 已废弃，新版本会忽略
+
+## 设计评价
+
+**做得好的地方**
+
+- 命名统一：表名 `_info` 后缀、字段 `_id` 外键、`create_at/update_at/is_del` 三件套基本一致
+- 全库用 `utf8mb4`，没有 emoji 问题
+- 关键表都建了外键和对应索引，删除策略统一 `RESTRICT`
+- 权限做成了 parent_id 树形结构，支持目录/页面/按钮三级
+- 软删除（`is_del`）全库一致
+
+**可以改进的地方**
+
+- 缺少业务唯一约束（分类名、权限标识可能重复）
+- 帖子点赞用长文本存列表，是最明显的一处反范式
+- 没有 `updated_at` 自动更新（依赖应用层写入，容易漏）
+- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）
