@@ -12,16 +12,38 @@
 
 | 层 | 选型 | 对应原项目 |
 |---|---|---|
-| 框架 | NestJS 11 | Express 4 |
+| 框架 | NestJS 12 | Express 4 |
 | 语言 | TypeScript（strict） | JavaScript |
-| ORM | Prisma | 手写 SQL + mysql2 |
+| 运行时 | Node.js >= 22（ESM） | Node 14/16 |
+| ORM | Prisma（计划） | 手写 SQL + mysql2 |
 | 数据库 | MySQL 8+ | MySQL 5.7 |
-| 鉴权 | `@nestjs/passport` + JWT + RBAC Guard | 手写 jwt + permissionCheck |
-| 校验 | `class-validator` + DTO | 无 |
-| 文档 | `@nestjs/swagger` | 无 |
-| 缓存/队列 | Redis + BullMQ | 无 |
-| 测试 | Jest + Supertest | 无 |
-| 部署 | Docker Compose | 无 |
+| 鉴权 | `@nestjs/passport` + JWT + RBAC Guard（计划） | 手写 jwt + permissionCheck |
+| 校验 | `class-validator` + DTO（计划） | 无 |
+| 文档 | `@nestjs/swagger`（计划） | 无 |
+| 测试 | Vitest + Supertest | 无 |
+| 部署 | Docker Compose（计划） | 无 |
+
+## 运行
+
+需要 Node.js 22 以上。如果 `node -v` 是 20，先切版本：
+
+```bash
+nvm alias default 22.23.1   # 或你本机已有的 22.x
+```
+
+```bash
+pnpm install
+pnpm start:dev     # http://localhost:3000
+pnpm test          # 单元测试
+pnpm build         # 产物在 dist/
+```
+
+当前只有一个占位接口：
+
+```bash
+curl http://localhost:3000/
+# Hello World!
+```
 
 ## 迁移范围
 
@@ -41,13 +63,18 @@
 ## 目录
 
 ```
-shoppingstore-api-nest/
-├── docs/
-│   ├── database-schema.md      # 18 张表的完整设计（从 dump 反解）
-│   ├── database-recovery.md    # 数据库恢复步骤
-│   ├── roadmap.md              # 6 周学习与迁移清单
-│   └── tools/parse_schema.py   # schema 反解脚本
-└── README.md
+src/
+├── main.ts           # 启动入口
+├── app.module.ts     # 根模块
+├── app.controller.ts # 占位控制器
+└── app.service.ts    # 占位服务
+
+test/                 # e2e 测试
+docs/
+├── database-schema.md      # 18 张表的完整设计（从 dump 反解）
+├── database-recovery.md    # 数据库恢复步骤
+├── roadmap.md              # 6 周学习与迁移清单
+└── tools/parse_schema.py   # schema 反解脚本
 ```
 
 ## 相关项目
