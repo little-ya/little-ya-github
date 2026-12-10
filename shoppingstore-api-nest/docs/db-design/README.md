@@ -28,7 +28,9 @@
 | 2026-12-10 | [外键缺失](2026-12-10-foreign-keys.md) | `permission_info`、`forget_admin_password` | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
 | 2026-12-10 | [其他结构问题](2026-12-10-structure-fixes.md) | 库存、订单号、状态类型、数量、履约时间、点赞表、时区 | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
 
-暂缓项：业务唯一约束（`permission_key`、`role_name`、`category_name` 等）和 `permission_info.parent_id` 自引用外键，尚未设计，均不列入本轮完成范围。
+暂缓项：业务唯一约束（`permission_key`、`role_name`、`category_name` 等）和 `permission_info.parent_id` 自引用外键（方案已给出、暂缓实施），均不列入本轮完成范围。
+
+> `order_info.order_no` 的唯一索引 `uk_order_info_order_no` 属于订单号方案本身（对外编号必须唯一），不属于上述暂缓的业务唯一约束评审。
 
 ## 已完成（2026-12-10，phase1-safe）
 

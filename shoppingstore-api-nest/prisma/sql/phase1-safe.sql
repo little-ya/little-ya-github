@@ -34,6 +34,12 @@ WHERE TABLE_SCHEMA = 'shopping_store'
   AND TABLE_NAME = 'permission_info'
   AND INDEX_NAME = 'idx_permission_parent';
 
+-- order_status_code 生成列依赖值域；执行前必须确认返回 0，否则先修数据再执行
+-- （本次执行前已确认 72 行全部为 '0'–'3'）
+-- SELECT COUNT(*) AS invalid_order_status
+-- FROM order_info
+-- WHERE order_status NOT IN ('0', '1', '2', '3');
+
 SELECT COUNT(*) AS admin_fk_exists
 FROM information_schema.TABLE_CONSTRAINTS
 WHERE CONSTRAINT_SCHEMA = 'shopping_store'
@@ -135,6 +141,9 @@ LIMIT 5;
 --
 -- ALTER TABLE forget_admin_password
 --   DROP FOREIGN KEY fk_forget_admin_password_admin;
+-- -- InnoDB 建外键时自动建的索引不会随外键删除，需单独删除
+-- ALTER TABLE forget_admin_password
+--   DROP INDEX fk_forget_admin_password_admin;
 --
 -- DROP INDEX idx_permission_parent ON permission_info;
 --

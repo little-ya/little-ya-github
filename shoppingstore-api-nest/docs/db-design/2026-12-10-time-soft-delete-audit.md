@@ -9,7 +9,7 @@
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| `update_at` 数据库自动更新 | ⏳ 待实施 | 17 张表已有 `update_at`，`forget_admin_password` 需补列 |
+| `update_at` 数据库自动更新 | ⏳ 待实施 | 17 张表已有 `update_at`；`forget_admin_password` 的列名是 `update_time`，只改属性不改名 |
 | `deleted_at` 逻辑删除时间 | ⏳ 待实施 | 保留 `is_del` 作为唯一事实来源 |
 | 审计字段 `created_by` / `updated_by` / `deleted_by` | ⏳ 待实施 | 需要应用层从登录上下文写入 |
 | `is_del` → `deleted_at` 触发器 | ⏳ 待实施 | 18 张表共 36 个触发器 |
@@ -24,7 +24,7 @@
 
 ## 1. 标准字段
 
-18 张表统一为以下时间、软删除和审计字段（`forget_admin_password` 当前缺 `update_at`，一并补齐）：
+18 张表统一为以下时间、软删除和审计字段（`forget_admin_password` 没有 `update_at`，现有列名是 `update_time`，本次只加 `ON UPDATE`，不重命名）：
 
 | 字段 | 类型与默认值 | 维护方式 | 说明 |
 |---|---|---|---|
@@ -53,16 +53,18 @@ ALTER TABLE <table>
   ADD COLUMN deleted_by INT NULL COMMENT '删除人 user_info.id' AFTER updated_by;
 ```
 
-`forget_admin_password`（缺 `update_at`）：
+`forget_admin_password`（没有 `update_at`，沿用现有的 `update_time`）：
 
 ```sql
 ALTER TABLE forget_admin_password
-  ADD COLUMN update_at DATETIME NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP AFTER create_at,
+  MODIFY COLUMN update_time DATETIME NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
   ADD COLUMN deleted_at DATETIME NULL DEFAULT NULL COMMENT '逻辑删除时间' AFTER is_del,
   ADD COLUMN created_by INT NULL COMMENT '创建人 user_info.id' AFTER deleted_at,
   ADD COLUMN updated_by INT NULL COMMENT '最后修改人 user_info.id' AFTER created_by,
   ADD COLUMN deleted_by INT NULL COMMENT '删除人 user_info.id' AFTER updated_by;
 ```
+
+不把 `update_time` 重命名为 `update_at`：改名需要同步旧 Express 后端、Prisma 和回填 SQL，收益只是命名统一，留到旧后端退役后再评估。
 
 ## 3. 触发器：is_del → deleted_at
 
@@ -150,7 +152,7 @@ ALTER TABLE <table>
   MODIFY COLUMN update_at DATETIME NULL DEFAULT NULL;
 ```
 
-`forget_admin_password` 额外 `DROP COLUMN update_at`。回填只写新增列，回滚后业务数据不受影响。
+`forget_admin_password` 额外把 `update_time` 改回 `MODIFY COLUMN update_time DATETIME NULL DEFAULT NULL`。回填只写新增列，回滚后业务数据不受影响。
 
 ## 7. 可选加固
 
