@@ -36,9 +36,9 @@ WHERE TABLE_SCHEMA = 'shopping_store'
 
 -- order_status_code 生成列依赖值域；执行前必须确认返回 0，否则先修数据再执行
 -- （本次执行前已确认 72 行全部为 '0'–'3'）
--- SELECT COUNT(*) AS invalid_order_status
--- FROM order_info
--- WHERE order_status NOT IN ('0', '1', '2', '3');
+SELECT COUNT(*) AS invalid_order_status
+FROM order_info
+WHERE order_status NOT IN ('0', '1', '2', '3');
 
 SELECT COUNT(*) AS admin_fk_exists
 FROM information_schema.TABLE_CONSTRAINTS
