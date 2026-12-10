@@ -10,21 +10,21 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "prisma generate && nest build",
+    "build": "pnpm prisma:generate && nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "start": "prisma generate && nest start",
-    "start:dev": "prisma generate && nest start --watch",
-    "start:debug": "prisma generate && nest start --debug --watch",
+    "start": "pnpm prisma:generate && nest start",
+    "start:dev": "pnpm prisma:generate && nest start --watch",
+    "start:debug": "pnpm prisma:generate && nest start --debug --watch",
     "start:prod": "node dist/main",
     "lint": "oxlint --type-aware src/ test/",
-    "prisma:generate": "prisma generate",
+    "prisma:generate": "prisma generate --config ./prisma-generate.config.ts",
     "prisma:pull": "prisma db pull",
     "prisma:studio": "prisma studio",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
-    "test:e2e": "prisma generate && vitest run --config ./vitest.config.e2e.ts"
+    "test:e2e": "pnpm prisma:generate && vitest run --config ./vitest.config.e2e.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

@@ -2,12 +2,13 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '../generated/prisma/client.js';
+import { parseLocalDatabaseUrl } from './database-url.js';
 
 function poolConfigFromUrl(databaseUrl: string) {
-  const url = new URL(databaseUrl);
+  const url = parseLocalDatabaseUrl(databaseUrl);
   const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
   return {
-    host: url.hostname,
+    host: url.hostname === '[::1]' ? '::1' : url.hostname,
     port: url.port ? Number(url.port) : 3306,
     user: decodeURIComponent(url.username),
     password: decodeURIComponent(url.password),
