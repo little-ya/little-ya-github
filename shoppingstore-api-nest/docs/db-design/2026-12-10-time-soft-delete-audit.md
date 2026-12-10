@@ -106,7 +106,7 @@ DELIMITER ;
 - 已删除的行再次更新（1→1）时保留原 `deleted_at`，不会被刷新。
 - 恢复（`is_del=0`）时清空 `deleted_at` 和 `deleted_by`。
 - `deleted_by` 触发器无法得知操作人，只能由应用写入；旧后端删除时保持 `NULL`。
-- 触发器与 `ON UPDATE CURRENT_TIMESTAMP` 不冲突：触发器修改列后，`update_at` 在同一次更新中刷新。
+- 触发器与 `ON UPDATE CURRENT_TIMESTAMP` 不冲突：触发器修改列后，`update_at` 在同一次更新中刷新（`forget_admin_password` 是 `update_time`）。
 
 ## 4. 历史数据回填
 
@@ -118,7 +118,9 @@ SET deleted_at = COALESCE(update_at, create_at, NOW())
 WHERE is_del = 1 AND deleted_at IS NULL;
 ```
 
-- 优先取 `update_at`（旧代码删除时多数会写），其次 `create_at`，最后用 `NOW()` 兜底。
+`forget_admin_password` 没有 `update_at`，如果对 18 张表统一跑上面的语句会报列不存在；该表回填改用 `COALESCE(update_time, create_at, NOW())`，或直接跳过（当前 0 行）。
+
+- 优先取 `update_at`（旧代码删除时多数会写；`forget_admin_password` 用 `update_time`），其次 `create_at`，最后用 `NOW()` 兜底。
 - 审计字段无法从历史数据推断，保持 `NULL`，从新代码上线后开始记录。
 - 分布（`is_del=1` 行数）：`role_permission_info` 473、`shopping_car` 89、`order_detail_info` 74、`order_info` 71、`photo_info` 43、`product_info` 29、`user_address` 10、`product_classfication` 8、`permission_info`/`user_info` 各 5、`post_info`/`post_img_info`/`role_info` 各 4、`product_comment` 2、`user_role_info` 1；`category_info`/`comment_info`/`forget_admin_password` 为 0。
 

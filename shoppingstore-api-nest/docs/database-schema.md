@@ -35,6 +35,7 @@
 erDiagram
   comment_info }o--|| post_info : "post_id"
   comment_info }o--|| user_info : "user_id"
+  forget_admin_password }o--|| user_info : "admin_id"
   order_detail_info }o--|| order_info : "order_id"
   order_detail_info }o--|| product_info : "product_id"
   order_info }o--|| user_info : "user_id"
