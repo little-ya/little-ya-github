@@ -8,8 +8,8 @@
 - [x] Node.js / pnpm
 - [x] MySQL 26.10（本地 3306）
 - [x] Git + GitHub 私有仓库 `little-ya-github`
-- [ ] 数据库导入 `shopping_store.sql`
-- [ ] 数据库账号：不要再让应用用 root 连接
+- [x] 数据库导入 `shopping_store.sql`
+- [x] 数据库账号：不要再让应用用 root 连接
 
 ## 第 1 周：TypeScript + 数据库改造
 
