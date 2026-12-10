@@ -69,6 +69,7 @@ model order_info {
   address_id         Int
   order_total_amount Decimal             @db.Decimal(10, 2)
   order_status       String              @db.VarChar(255)
+  /// 数据库 STORED 生成列（CAST(order_status AS UNSIGNED)），只读；写入会报 MySQL 3105，状态仍写 order_status
   order_status_code  Int?                @db.TinyInt
   pay_at             DateTime?           @db.DateTime(0)
   ship_at            DateTime?           @db.DateTime(0)
