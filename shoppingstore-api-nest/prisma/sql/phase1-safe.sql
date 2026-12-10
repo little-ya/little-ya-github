@@ -1,5 +1,5 @@
 -- ============================================================
--- phase1-safe.sql — 第一批：低风险、零兼容影响的 DDL
+-- phase1-safe.sql — Phase 1 结构迁移
 -- 目标库：shopping_store
 -- 生成日期：2026-12-10
 -- 对应设计：docs/db-design/2026-12-10-foreign-keys.md
@@ -12,57 +12,57 @@
 --   4. order_info 履约时间列（pay_at / ship_at / return_at）
 --   5. order_info.order_no 加列 + 回填 + 唯一索引 + 触发器
 --
--- 执行前：
---   - 使用 root 或具备 DDL 权限的迁移账号；nest_app 只有 DML 权限
---   - 先备份：
---     mysqldump -u root -p --single-transaction shopping_store \
---       > /tmp/shopping_store_backup_before_phase1.sql
---   - 本脚本假设相关对象尚不存在，只执行一次；重复执行会报 Duplicate 错误
---   - MySQL DDL 会隐式提交，不能整体回滚；回滚语句见文件末尾
+-- 执行前停止 Express、Nest 和后台任务对该库的写入，并按 docs/database-recovery.md 做私有备份。
+-- 使用 root 或权限足够的迁移账号（含外键与触发器权限）。nest_app 只有 DML 权限。
+-- 适用于尚未应用 Phase 1 的旧库。任一步失败时保持停写，按恢复文档处理已提交的步骤。
 --
 -- 执行方式：
---   mysql -u root -p shopping_store < prisma/sql/phase1-safe.sql
+--   mysql --batch --skip-force -u root -p shopping_store < prisma/sql/phase1-safe.sql
+-- 通过结构校验和旧式下单验证后才恢复写入，命令见恢复文档。MySQL DDL 会隐式提交。
 -- ============================================================
 
 USE shopping_store;
 SET NAMES utf8mb4;
 
--- ---------- 执行前检查（预期全部为 0） ----------
-SELECT COUNT(*) AS permission_index_exists
-FROM information_schema.STATISTICS
-WHERE TABLE_SCHEMA = 'shopping_store'
-  AND TABLE_NAME = 'permission_info'
-  AND INDEX_NAME = 'idx_permission_parent';
+-- ---------- 0. 预检查：任何异常都必须在持久化 DDL 前中止 ----------
+SET SESSION foreign_key_checks = 1;
 
--- order_status_code 生成列依赖值域；执行前必须确认返回 0，否则先修数据再执行
--- （本次执行前已确认 72 行全部为 '0'–'3'）
-SELECT COUNT(*) AS invalid_order_status
+SELECT COUNT(*) INTO @invalid_order_status
 FROM order_info
-WHERE order_status NOT IN ('0', '1', '2', '3');
+WHERE order_status IS NULL OR CAST(order_status AS BINARY) NOT IN ('0', '1', '2', '3');
 
-SELECT COUNT(*) AS admin_fk_exists
-FROM information_schema.TABLE_CONSTRAINTS
-WHERE CONSTRAINT_SCHEMA = 'shopping_store'
-  AND TABLE_NAME = 'forget_admin_password'
-  AND CONSTRAINT_NAME = 'fk_forget_admin_password_admin';
+SELECT COUNT(*) INTO @orphan_admin_ids
+FROM forget_admin_password AS reset_request
+LEFT JOIN user_info AS admin ON admin.id = reset_request.admin_id
+WHERE admin.id IS NULL;
 
-SELECT COUNT(*) AS status_code_exists
-FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = 'shopping_store'
-  AND TABLE_NAME = 'order_info'
-  AND COLUMN_NAME = 'order_status_code';
+SET @phase1_objects_present =
+  (SELECT COUNT(*) FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'order_info'
+     AND COLUMN_NAME IN ('order_status_code', 'pay_at', 'ship_at', 'return_at', 'order_no'))
+  + (SELECT COUNT(*) FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND ((TABLE_NAME = 'permission_info' AND INDEX_NAME = 'idx_permission_parent')
+         OR (TABLE_NAME = 'order_info' AND INDEX_NAME IN ('idx_order_info_status_code', 'uk_order_info_order_no'))
+         OR (TABLE_NAME = 'forget_admin_password' AND INDEX_NAME = 'fk_forget_admin_password_admin')))
+  + (SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS
+     WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'fk_forget_admin_password_admin')
+  + (SELECT COUNT(*) FROM information_schema.TRIGGERS
+     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'trg_order_info_order_no_bi');
 
-SELECT COUNT(*) AS order_no_exists
-FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = 'shopping_store'
-  AND TABLE_NAME = 'order_info'
-  AND COLUMN_NAME = 'order_no';
+SELECT @invalid_order_status AS invalid_order_status,
+       @orphan_admin_ids AS orphan_admin_ids,
+       @phase1_objects_present AS phase1_objects_present;
+
+-- 前面的计数说明原因；有异常时标量子查询返回两行，batch 客户端以错误退出。
+DO (SELECT 1 UNION ALL SELECT 1
+    WHERE @invalid_order_status + @orphan_admin_ids + @phase1_objects_present <> 0);
 
 -- ---------- 1. permission_info：树形查询索引 ----------
 -- 根节点仍用 parent_id = 0；自引用外键等旧后端退役后再评估
 CREATE INDEX idx_permission_parent ON permission_info (parent_id);
 
--- ---------- 2. forget_admin_password：补外键（表当前为空） ----------
+-- ---------- 2. forget_admin_password：补外键 ----------
 ALTER TABLE forget_admin_password
   ADD CONSTRAINT fk_forget_admin_password_admin
   FOREIGN KEY (admin_id) REFERENCES user_info (id)
@@ -88,19 +88,7 @@ ALTER TABLE order_info
 ALTER TABLE order_info
   ADD COLUMN order_no VARCHAR(40) NULL COMMENT '对外订单号' AFTER id;
 
--- 5.2 回填历史订单：SO + 12 位 id，确定性且唯一
-UPDATE order_info
-SET order_no = CONCAT('SO', LPAD(id, 12, '0'))
-WHERE order_no IS NULL;
-
--- 5.3 收紧为 NOT NULL 并加唯一索引
-ALTER TABLE order_info
-  MODIFY COLUMN order_no VARCHAR(40) NOT NULL DEFAULT '' COMMENT '对外订单号',
-  ADD UNIQUE KEY uk_order_info_order_no (order_no);
-
--- 5.4 旧后端插入不带 order_no，用触发器兜底
--- 单语句触发器，不需要 DELIMITER，CLI 和图形客户端都能直接执行
-DROP TRIGGER IF EXISTS trg_order_info_order_no_bi;
+-- 5.2 先为旧后端安装触发器；创建失败时列仍可空，唯一约束尚未生效。
 CREATE TRIGGER trg_order_info_order_no_bi
 BEFORE INSERT ON order_info
 FOR EACH ROW
@@ -110,24 +98,20 @@ SET NEW.order_no = IF(
   NEW.order_no
 );
 
--- ---------- 6. 验证 ----------
-SHOW CREATE TABLE permission_info;
-SHOW CREATE TABLE forget_admin_password;
-SHOW CREATE TABLE order_info;
+-- 5.3 回填历史订单：SO + 12 位 id，确定性且唯一。
+UPDATE order_info
+SET order_no = CONCAT('SO', LPAD(id, 12, '0'))
+WHERE order_no IS NULL OR order_no = '';
 
-SELECT id, order_no, order_status, order_status_code, pay_at, ship_at, return_at
-FROM order_info
-ORDER BY id
-LIMIT 5;
+-- 5.4 收紧为 NOT NULL 并加唯一索引。
+ALTER TABLE order_info
+  MODIFY COLUMN order_no VARCHAR(40) NOT NULL DEFAULT '' COMMENT '对外订单号',
+  ADD UNIQUE KEY uk_order_info_order_no (order_no);
 
--- 触发器验证（事务内插入一条再回滚；会消耗一个自增 id）
--- START TRANSACTION;
--- INSERT INTO order_info (user_id, address_id, order_total_amount, order_status, create_at)
--- SELECT user_id, address_id, 0.01, '0', NOW() FROM order_info LIMIT 1;
--- SELECT order_no, order_status_code FROM order_info ORDER BY id DESC LIMIT 1;
--- ROLLBACK;
+-- 完成后运行 phase1-verify.sql 和 phase1-verify-order-insert.sql，再恢复写入。
 
--- ---------- 7. 回滚 ----------
+-- ---------- 完整迁移的回滚参考 ----------
+-- 部分迁移只撤销实际存在的对象；操作前保持停写并确认备份，详见 docs/database-recovery.md。
 -- DROP TRIGGER IF EXISTS trg_order_info_order_no_bi;
 --
 -- ALTER TABLE order_info

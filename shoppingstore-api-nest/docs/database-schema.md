@@ -413,4 +413,3 @@ erDiagram
 | 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
 
 命名与状态约定见 [db-design/README.md](db-design/README.md)。
-

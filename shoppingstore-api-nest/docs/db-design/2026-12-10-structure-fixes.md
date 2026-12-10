@@ -55,23 +55,12 @@ UPDATE product_info SET stock = stock - ? WHERE id = ? AND stock >= ?;
 
 现状：对外只能暴露自增 id，可被枚举。已新增 `order_no`，保留 `id` 作为内部主键。
 
-已执行 SQL：
+现行迁移脚本先加可空列，再创建兼容旧后端的触发器：
 
 ```sql
 ALTER TABLE order_info
   ADD COLUMN order_no VARCHAR(40) NULL COMMENT '对外订单号' AFTER id;
 
--- 历史数据回填（确定性且唯一）
-UPDATE order_info SET order_no = CONCAT('SO', LPAD(id, 12, '0')) WHERE order_no IS NULL;
-
-ALTER TABLE order_info
-  MODIFY COLUMN order_no VARCHAR(40) NOT NULL DEFAULT '' COMMENT '对外订单号',
-  ADD UNIQUE KEY uk_order_info_order_no (order_no);
-```
-
-旧后端插入不带 `order_no`，用触发器兜底（单语句写法，不需要 `DELIMITER`）：
-
-```sql
 CREATE TRIGGER trg_order_info_order_no_bi
 BEFORE INSERT ON order_info
 FOR EACH ROW
@@ -80,6 +69,18 @@ SET NEW.order_no = IF(
   CONCAT('SO', REPLACE(UUID(), '-', '')),
   NEW.order_no
 );
+```
+
+触发器创建成功后，回填历史订单，再添加非空约束和唯一索引：
+
+```sql
+UPDATE order_info
+SET order_no = CONCAT('SO', LPAD(id, 12, '0'))
+WHERE order_no IS NULL OR order_no = '';
+
+ALTER TABLE order_info
+  MODIFY COLUMN order_no VARCHAR(40) NOT NULL DEFAULT '' COMMENT '对外订单号',
+  ADD UNIQUE KEY uk_order_info_order_no (order_no);
 ```
 
 > 唯一索引是本方案正确性的一部分（订单号必须唯一），不属于暂缓处理的业务唯一约束评审。
@@ -92,7 +93,7 @@ SET NEW.order_no = IF(
 
 - 触发器不在 Prisma schema 里，`prisma db pull` 也拉不到。重建库或以后启用 `prisma migrate` 时，必须把本节的触发器一并放进迁移脚本，否则 `order_no` 的 `DEFAULT ''` 加上唯一索引会让第二笔不带订单号的插入失败。
 - 新 Nest 直接 `create` 时可以拿到触发器生成的订单号：已用 Prisma 7 + mariadb 适配器实测，未传 `order_no` 时返回值形如 `SOd77a8974f47c11f1ad92bf6de229253e`，只读生成列 `order_status_code` 同时返回 0；事务回滚后行数仍为 72。
-- 回填（5.2）到建触发器（5.4）之间如果有旧后端并发插入，会拿到空 `order_no` 并撞唯一索引。有旧后端在线时必须先停写再执行；本次执行时旧后端无法连本库，没有并发写入。
+- 执行前停止应用和后台任务写入，验证通过后再恢复。预检查、备份和部分执行后的恢复见 [数据库恢复说明](../database-recovery.md)。
 
 后续对外 API 返回 `order_no`，内部关联仍用 `id`；旧的按 id 查询接口需要保留兼容或逐步下线。
 
