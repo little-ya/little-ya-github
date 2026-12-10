@@ -129,7 +129,7 @@ WHERE is_del = 1 AND deleted_at IS NULL;
 1. 用 root 或迁移账号执行第 2 节 ALTER（只加列、修改列属性，向后兼容）。
 2. 执行第 4 节回填。
 3. 执行第 3 节触发器。
-4. 验证：`SHOW CREATE TABLE` 确认 `ON UPDATE`；更新一行确认 `update_at` 自动刷新；把一行 `is_del` 改为 1 确认 `deleted_at` 写入，再恢复。
+4. 验证：`SHOW CREATE TABLE` 确认 `ON UPDATE`；更新一行确认 `update_at` 自动刷新（`forget_admin_password` 验证 `update_time`）；把一行 `is_del` 改为 1 确认 `deleted_at` 写入，再恢复。
 5. `pnpm prisma:pull && pnpm prisma:generate` 同步 Prisma 模型。
 6. Nest 代码在增删改时写入 `created_by/updated_by/deleted_by`。
 
