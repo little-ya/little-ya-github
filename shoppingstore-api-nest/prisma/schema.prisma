@@ -13,6 +13,10 @@ model category_info {
   create_at     DateTime    @db.DateTime(0)
   update_at     DateTime?   @db.DateTime(0)
   is_del        Boolean     @default(false)
+  deleted_at    DateTime?   @db.DateTime(0)
+  created_by    Int?
+  updated_by    Int?
+  deleted_by    Int?
   post_info     post_info[]
 }
 
@@ -25,6 +29,10 @@ model comment_info {
   create_at    DateTime  @db.DateTime(0)
   update_at    DateTime? @db.DateTime(0)
   is_del       Boolean   @default(false)
+  deleted_at   DateTime? @db.DateTime(0)
+  created_by   Int?
+  updated_by   Int?
+  deleted_by   Int?
   post_info    post_info @relation(fields: [post_id], references: [id], onUpdate: Restrict, map: "comment_info_ibfk_1")
   user_info    user_info @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "comment_info_ibfk_2")
 
@@ -39,6 +47,10 @@ model forget_admin_password {
   create_at   DateTime  @db.DateTime(0)
   update_time DateTime? @db.DateTime(0)
   is_del      Boolean   @default(false)
+  deleted_at  DateTime? @db.DateTime(0)
+  created_by  Int?
+  updated_by  Int?
+  deleted_by  Int?
   user_info   user_info @relation(fields: [admin_id], references: [id], onUpdate: Restrict, map: "fk_forget_admin_password_admin")
 
   @@index([admin_id], map: "fk_forget_admin_password_admin")
@@ -54,6 +66,10 @@ model order_detail_info {
   create_at     DateTime     @db.DateTime(0)
   update_at     DateTime?    @db.DateTime(0)
   is_del        Boolean      @default(false)
+  deleted_at    DateTime?    @db.DateTime(0)
+  created_by    Int?
+  updated_by    Int?
+  deleted_by    Int?
   order_info    order_info   @relation(fields: [order_id], references: [id], onUpdate: Restrict, map: "order_detail_info_ibfk_1")
   product_info  product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "order_detail_info_ibfk_2")
 
@@ -77,6 +93,10 @@ model order_info {
   create_at          DateTime            @db.DateTime(0)
   update_at          DateTime?           @db.DateTime(0)
   is_del             Boolean             @default(false)
+  deleted_at         DateTime?           @db.DateTime(0)
+  created_by         Int?
+  updated_by         Int?
+  deleted_by         Int?
   order_detail_info  order_detail_info[]
   user_info          user_info           @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "order_info_ibfk_1")
   user_address       user_address        @relation(fields: [address_id], references: [id], onUpdate: Restrict, map: "order_info_ibfk_2")
@@ -102,6 +122,10 @@ model permission_info {
   create_at            DateTime               @db.DateTime(0)
   update_at            DateTime?              @db.DateTime(0)
   is_del               Boolean                @default(false)
+  deleted_at           DateTime?              @db.DateTime(0)
+  created_by           Int?
+  updated_by           Int?
+  deleted_by           Int?
   role_permission_info role_permission_info[]
 
   @@index([parent_id], map: "idx_permission_parent")
@@ -115,19 +139,27 @@ model photo_info {
   create_at    DateTime     @db.DateTime(0)
   update_at    DateTime?    @db.DateTime(0)
   is_del       Boolean      @default(false)
+  deleted_at   DateTime?    @db.DateTime(0)
+  created_by   Int?
+  updated_by   Int?
+  deleted_by   Int?
   product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "photo_info_ibfk_1")
 
   @@index([product_id], map: "product_id")
 }
 
 model post_img_info {
-  id        Int       @id @default(autoincrement())
-  post_id   Int
-  img_url   String    @db.VarChar(255)
-  create_at DateTime  @db.DateTime(0)
-  update_at DateTime? @db.DateTime(0)
-  is_del    Boolean   @default(false)
-  post_info post_info @relation(fields: [post_id], references: [id], onUpdate: Restrict, map: "post_img_info_ibfk_1")
+  id         Int       @id @default(autoincrement())
+  post_id    Int
+  img_url    String    @db.VarChar(255)
+  create_at  DateTime  @db.DateTime(0)
+  update_at  DateTime? @db.DateTime(0)
+  is_del     Boolean   @default(false)
+  deleted_at DateTime? @db.DateTime(0)
+  created_by Int?
+  updated_by Int?
+  deleted_by Int?
+  post_info  post_info @relation(fields: [post_id], references: [id], onUpdate: Restrict, map: "post_img_info_ibfk_1")
 
   @@index([post_id], map: "post_id")
 }
@@ -142,6 +174,10 @@ model post_info {
   create_at     DateTime        @db.DateTime(0)
   update_at     DateTime?       @db.DateTime(0)
   is_del        Boolean         @default(false)
+  deleted_at    DateTime?       @db.DateTime(0)
+  created_by    Int?
+  updated_by    Int?
+  deleted_by    Int?
   comment_info  comment_info[]
   post_img_info post_img_info[]
   category_info category_info   @relation(fields: [category_id], references: [id], onUpdate: Restrict, map: "post_info_ibfk_1")
@@ -157,6 +193,10 @@ model product_classfication {
   create_at    DateTime       @db.DateTime(0)
   update_at    DateTime?      @db.DateTime(0)
   is_del       Boolean        @default(false)
+  deleted_at   DateTime?      @db.DateTime(0)
+  created_by   Int?
+  updated_by   Int?
+  deleted_by   Int?
   product_info product_info[]
 }
 
@@ -170,6 +210,10 @@ model product_comment {
   create_at    DateTime     @db.DateTime(0)
   update_at    DateTime?    @db.DateTime(0)
   is_del       Boolean      @default(false)
+  deleted_at   DateTime?    @db.DateTime(0)
+  created_by   Int?
+  updated_by   Int?
+  deleted_by   Int?
   product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_1")
   user_info    user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_2")
   order_info   order_info   @relation(fields: [order_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_3")
@@ -190,6 +234,10 @@ model product_info {
   create_at             DateTime              @db.DateTime(0)
   update_at             DateTime?             @db.DateTime(0)
   is_del                Boolean               @default(false)
+  deleted_at            DateTime?             @db.DateTime(0)
+  created_by            Int?
+  updated_by            Int?
+  deleted_by            Int?
   order_detail_info     order_detail_info[]
   photo_info            photo_info[]
   product_comment       product_comment[]
@@ -205,6 +253,10 @@ model role_info {
   create_at            DateTime               @db.DateTime(0)
   update_at            DateTime?              @db.DateTime(0)
   is_del               Boolean                @default(false)
+  deleted_at           DateTime?              @db.DateTime(0)
+  created_by           Int?
+  updated_by           Int?
+  deleted_by           Int?
   role_permission_info role_permission_info[]
   user_role_info       user_role_info[]
 }
@@ -216,6 +268,10 @@ model role_permission_info {
   create_at       DateTime        @db.DateTime(0)
   update_at       DateTime?       @db.DateTime(0)
   is_del          Boolean         @default(false)
+  deleted_at      DateTime?       @db.DateTime(0)
+  created_by      Int?
+  updated_by      Int?
+  deleted_by      Int?
   role_info       role_info       @relation(fields: [role_id], references: [id], onUpdate: Restrict, map: "role_permission_info_ibfk_1")
   permission_info permission_info @relation(fields: [permission_id], references: [id], onUpdate: Restrict, map: "role_permission_info_ibfk_2")
 
@@ -233,6 +289,10 @@ model shopping_car {
   create_at    DateTime     @db.DateTime(0)
   update_at    DateTime?    @db.DateTime(0)
   is_del       Boolean      @default(false)
+  deleted_at   DateTime?    @db.DateTime(0)
+  created_by   Int?
+  updated_by   Int?
+  deleted_by   Int?
   product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "shopping_car_ibfk_1")
   user_info    user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "shopping_car_ibfk_2")
 
@@ -255,6 +315,10 @@ model user_address {
   create_at          DateTime     @db.DateTime(0)
   update_at          DateTime?    @db.DateTime(0)
   is_del             Boolean      @default(false)
+  deleted_at         DateTime?    @db.DateTime(0)
+  created_by         Int?
+  updated_by         Int?
+  deleted_by         Int?
   order_info         order_info[]
   user_info          user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "user_address_ibfk_1")
 
@@ -276,6 +340,10 @@ model user_info {
   create_at             DateTime                @db.DateTime(0)
   update_at             DateTime?               @db.DateTime(0)
   is_del                Boolean                 @default(false)
+  deleted_at            DateTime?               @db.DateTime(0)
+  created_by            Int?
+  updated_by            Int?
+  deleted_by            Int?
   comment_info          comment_info[]
   forget_admin_password forget_admin_password[]
   order_info            order_info[]
@@ -287,14 +355,18 @@ model user_info {
 }
 
 model user_role_info {
-  id        Int       @id @default(autoincrement())
-  user_id   Int
-  role_id   Int
-  create_at DateTime? @db.DateTime(0)
-  update_at DateTime? @db.DateTime(0)
-  is_del    Boolean   @default(false)
-  user_info user_info @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_1")
-  role_info role_info @relation(fields: [role_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_2")
+  id         Int       @id @default(autoincrement())
+  user_id    Int
+  role_id    Int
+  create_at  DateTime? @db.DateTime(0)
+  update_at  DateTime? @db.DateTime(0)
+  is_del     Boolean   @default(false)
+  deleted_at DateTime? @db.DateTime(0)
+  created_by Int?
+  updated_by Int?
+  deleted_by Int?
+  user_info  user_info @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_1")
+  role_info  role_info @relation(fields: [role_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_2")
 
   @@index([role_id], map: "role_id")
   @@index([user_id], map: "user_id")
