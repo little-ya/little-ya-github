@@ -1,2 +1,5 @@
 # Prisma 生成的 Client，由 pnpm prisma:generate / pnpm build 产出
 /src/generated/prisma/
+
+# 本地数据库备份，含用户数据和密码哈希，禁止提交
+/backups/

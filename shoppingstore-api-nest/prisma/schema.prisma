@@ -39,6 +39,9 @@ model forget_admin_password {
   create_at   DateTime  @db.DateTime(0)
   update_time DateTime? @db.DateTime(0)
   is_del      Boolean   @default(false)
+  user_info   user_info @relation(fields: [admin_id], references: [id], onUpdate: Restrict, map: "fk_forget_admin_password_admin")
+
+  @@index([admin_id], map: "fk_forget_admin_password_admin")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
@@ -61,10 +64,16 @@ model order_detail_info {
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
 model order_info {
   id                 Int                 @id @default(autoincrement())
+  order_no           String              @unique(map: "uk_order_info_order_no") @default("") @db.VarChar(40)
   user_id            Int
   address_id         Int
   order_total_amount Decimal             @db.Decimal(10, 2)
   order_status       String              @db.VarChar(255)
+  /// 数据库 STORED 生成列（CAST(order_status AS UNSIGNED)），只读；写入会报 MySQL 3105，状态仍写 order_status
+  order_status_code  Int?                @db.TinyInt
+  pay_at             DateTime?           @db.DateTime(0)
+  ship_at            DateTime?           @db.DateTime(0)
+  return_at          DateTime?           @db.DateTime(0)
   create_at          DateTime            @db.DateTime(0)
   update_at          DateTime?           @db.DateTime(0)
   is_del             Boolean             @default(false)
@@ -75,6 +84,7 @@ model order_info {
 
   @@index([address_id], map: "address_id")
   @@index([user_id], map: "user_id")
+  @@index([order_status_code], map: "idx_order_info_status_code")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
@@ -93,6 +103,8 @@ model permission_info {
   update_at            DateTime?              @db.DateTime(0)
   is_del               Boolean                @default(false)
   role_permission_info role_permission_info[]
+
+  @@index([parent_id], map: "idx_permission_parent")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
@@ -254,23 +266,24 @@ model user_address {
 }
 
 model user_info {
-  id              Int               @id @default(autoincrement())
-  account         String            @db.VarChar(255)
-  password        String            @db.VarChar(36)
-  nick_name       String            @db.VarChar(255)
-  avatar          String            @db.VarChar(255)
-  telephone       String            @db.VarChar(255)
-  email           String            @db.VarChar(255)
-  create_at       DateTime          @db.DateTime(0)
-  update_at       DateTime?         @db.DateTime(0)
-  is_del          Boolean           @default(false)
-  comment_info    comment_info[]
-  order_info      order_info[]
-  post_info       post_info[]
-  product_comment product_comment[]
-  shopping_car    shopping_car[]
-  user_address    user_address[]
-  user_role_info  user_role_info[]
+  id                    Int                     @id @default(autoincrement())
+  account               String                  @db.VarChar(255)
+  password              String                  @db.VarChar(36)
+  nick_name             String                  @db.VarChar(255)
+  avatar                String                  @db.VarChar(255)
+  telephone             String                  @db.VarChar(255)
+  email                 String                  @db.VarChar(255)
+  create_at             DateTime                @db.DateTime(0)
+  update_at             DateTime?               @db.DateTime(0)
+  is_del                Boolean                 @default(false)
+  comment_info          comment_info[]
+  forget_admin_password forget_admin_password[]
+  order_info            order_info[]
+  post_info             post_info[]
+  product_comment       product_comment[]
+  shopping_car          shopping_car[]
+  user_address          user_address[]
+  user_role_info        user_role_info[]
 }
 
 model user_role_info {

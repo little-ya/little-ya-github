@@ -38,6 +38,8 @@ cp -n .env.example .env
 
 启动前，确认已导入本机的 `shopping_store` 数据库并创建应用账号 `nest_app`。在 `.env` 中填写该账号的 `DATABASE_URL`，避免使用 root。主机支持 `127.0.0.1`、`localhost`（连接到 `127.0.0.1`）和 `[::1]`。连接串只接受 `mysql://`，请勿附加查询参数或片段。密码中的特殊字符需要做 URL 百分号编码，例如 `#` 写成 `%23`。
 
+从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)应用并校验 Phase 1，让库结构与本项目的 Prisma 模型一致。
+
 ```bash
 pnpm start:dev     # http://localhost:3002（3000/3001 被本机其他项目占用）
 pnpm test          # 单元测试

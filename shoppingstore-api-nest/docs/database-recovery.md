@@ -1,70 +1,81 @@
 # 数据库恢复说明
 
-你的库没有丢，完整备份就在：
+原始旧库备份位于：
 
 ```
 ~/Desktop/studyRecord/shopping/shopping_store.sql
 ```
 
-内容：Navicat 导出、源库 MySQL 5.7.43、18 张表、3671 条记录，**表结构和数据都在**。
+这是从 MySQL 5.7.43 导出的 Phase 1 之前的备份，包含 18 张表的结构和数据。
 
 ## 恢复步骤
 
-### 1. 建库
+以下命令在 `shoppingstore-api-nest/` 下执行，默认连接本机 MySQL socket。先停止 Express、Nest 和后台任务对目标库的写入。若当前实例已有 `shopping_store`，请在独立 MySQL 实例中演练恢复；旧备份包含 `DROP TABLE IF EXISTS`。
+
+### 1. 建空库并导入旧备份
 
 ```bash
-mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS shopping_store DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
+mysql --protocol=SOCKET --batch --skip-force -u root -p \
+  -e 'CREATE DATABASE shopping_store DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;' &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < "$HOME/Desktop/studyRecord/shopping/shopping_store.sql"
 ```
 
-### 2. 导入
+### 2. 保存迁移前备份
+
+在停写状态下创建私有备份。每次执行都会创建一个新目录。只有 `mysqldump` 成功后才会生成最终 `.sql` 文件。备份含用户数据和密码哈希，仓库已忽略 `backups/`。
 
 ```bash
-mysql -u root -p shopping_store < ~/Desktop/studyRecord/shopping/shopping_store.sql
+(
+  set -eu
+  umask 077
+  mkdir -p ./backups
+  phase1_backup_dir=$(mktemp -d ./backups/phase1.XXXXXXXX)
+  mysqldump --protocol=SOCKET -u root -p --single-transaction --set-gtid-purged=OFF --triggers shopping_store \
+    > "$phase1_backup_dir/shopping_store.sql.part"
+  mv "$phase1_backup_dir/shopping_store.sql.part" "$phase1_backup_dir/shopping_store.sql"
+  printf '%s\n' "$phase1_backup_dir/shopping_store.sql"
+)
 ```
 
-### 3. 校验
+### 3. 应用 Phase 1 并校验结构
+
+从第 1 步的旧备份恢复后，执行 [Phase 1 脚本](../prisma/sql/phase1-safe.sql)。使用 `root` 或具备所需表、索引、外键和触发器权限的迁移账号。脚本先检查历史状态值、孤儿 `admin_id` 和已存在的 Phase 1 对象，有异常时退出。恢复**已经应用完整 Phase 1** 的备份时，跳过迁移命令，执行下面的结构校验和第 4 步。来源不明或部分应用的库按「中断处理」排查。
 
 ```bash
-mysql -u root -p shopping_store -e "
-SELECT COUNT(*) AS tables FROM information_schema.tables WHERE table_schema='shopping_store';
-SELECT COUNT(*) AS products FROM product_info;
-SELECT COUNT(*) AS users FROM user_info;
-SELECT COUNT(*) AS orders FROM order_info;"
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase1-safe.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase1-verify.sql
 ```
 
-预期：18 张表、44 个商品、220 个用户、72 个订单。
+校验成功时应显示 5 个新增列、4 个索引、1 个外键、1 个 `BEFORE INSERT` 触发器，以及 0 条异常订单。另核对数据量与所用备份一致。原始旧备份应有 18 张表、44 个商品、220 个用户、72 个订单。
 
-如果数字对得上，说明恢复成功，原来的 Express 项目就能直接跑起来了。
+### 4. 验证触发器和应用访问
 
-## 注意：5.7 导出 → 8.0+ 导入
+已迁移的备份会带入触发器的 `DEFINER`。导入前核对该账号在目标实例存在，并对 `order_info` 持有 `TRIGGER`、`SELECT` 和 `UPDATE` 权限。若需要更换定义者，由管理员在私有备份副本中调整该触发器的定义，再从空库完整导入。若导入已经完成但触发器无法执行，保持停写，由目标实例长期保留的账号按迁移脚本第 5.2 步重建触发器。
 
-你的本机是 MySQL 26.x，dump 来自 5.7，主要有两处差异：
-
-1. **`int(11)` 显示宽度**：8.0.19 起已废弃，正常情况会被忽略；如果你的版本直接报错，执行：
-
-   ```bash
-   sed -E 's/\bint\([0-9]+\)/int/g' shopping_store.sql > shopping_store.fixed.sql
-   ```
-
-   这样只会改 `int(N)`，不会动 `tinyint(1)`。
-
-2. **排序规则**：`utf8mb4_general_ci` 在 8.0 之后仍可用，但推荐 `utf8mb4_0900_ai_ci`。学习阶段不用改。
-
-## 如果导入报错
-
-先看第一行报错的位置，然后：
+在停写的恢复目标上确认 `order_info` 的插入触发器只产生可回滚的数据库写入。用应用账号运行两笔省略 `order_no` 的插入验证：
 
 ```bash
-# 定位出错的行
-mysql -u root -p shopping_store < shopping_store.sql 2>&1 | head -5
+mysql --protocol=TCP -h 127.0.0.1 --batch --skip-force -u nest_app -p shopping_store \
+  < prisma/sql/phase1-verify-order-insert.sql
 ```
 
-常见原因：目标库已存在同名表（dump 里有 `DROP TABLE IF EXISTS`，一般不冲突）、字符集不匹配、权限不足。
+按 `.env` 中的实际回环地址、端口和账号连接。脚本需要一组未软删除的用户和地址，预期产生 2 个有效且不同的订单号。订单写入会回滚，自增编号仍可能推进。若恢复库没有可用地址，先在隔离副本准备测试用户和地址，按同样的触发器定义和权限完成验证。最后用 `nest_app` 做一次 Prisma 订单只读查询；结构校验、下单验证和读取通过后恢复应用写入。
 
-## 设计文档
+## 中断处理和回滚
 
-表结构、字段、索引、外键和 ER 关系见 [schema.md](./schema.md)，由 `parse_schema.py` 从 dump 反解生成，可随时重跑。
+MySQL 每条结构变更单独提交。脚本中止后保持停写，保留报错和迁移前备份。用 `SHOW CREATE TABLE` 检查 `permission_info`、`forget_admin_password`、`order_info`，用 `SHOW TRIGGERS FROM shopping_store` 检查触发器。按实际对象定位 [脚本](../prisma/sql/phase1-safe.sql) 中第一个未完成的步骤：
 
-```bash
-python3 parse_schema.py
-```
+- 如果预检查因状态值或孤儿记录中止，先确认数据应如何修正。全部 Phase 1 对象仍不存在时，可重跑整份脚本。
+- 如果已有部分对象，修正报错后只续跑未完成的语句。`order_no` 列可空且触发器缺失时，从建触发器开始。触发器已经存在时，核对定义后可重跑第 5.3 步回填，它只更新空订单号。确认触发器和回填均已完成，再加非空约束与唯一索引。
+- 如果需要撤销，优先把已保存的迁移前备份恢复到独立空库再验证。原地回滚只执行文件末尾对实际存在对象的逆操作。删除订单号和履约时间列也会删除其中的数据；已有新业务写入时先保护这些数据。回滚后的旧结构应搭配迁移前的 Prisma schema。
+
+续跑后重新执行第 3 步的结构校验与第 4 步的应用验证。
+
+## MySQL 5.7 导出文件的兼容性
+
+`int(11)` 的显示宽度在 MySQL 8.0.19 起被弃用；若目标版本报错，在受保护的备份副本中调整对应字段定义，保留 `tinyint(1)`。`utf8mb4_general_ci` 在 MySQL 8.0 及以上仍可用。导入失败时根据第一次报错定位权限、字符集或 SQL 兼容性，修正后在空库中重新导入。
+
+恢复后的当前结构和关系见 [数据库结构](./database-schema.md)，设计与执行记录见 [数据库变更索引](./db-design/README.md)。

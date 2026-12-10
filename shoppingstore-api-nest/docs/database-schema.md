@@ -1,6 +1,8 @@
 # shopping_store 数据库设计
 
 > 从 `shopping_store.sql` 反解（Navicat 导出，源库 MySQL 5.7.43，含数据）
+>
+> 变更设计已拆分到 [`docs/db-design/`](db-design/)（按日期归档，含完成状态）；本文件只描述当前库结构。
 
 **18** 张表，**3671** 条记录，字符集 `utf8mb4` / 排序规则 `utf8mb4_general_ci`
 
@@ -10,9 +12,9 @@
 |---|---|---|---|---|
 | category_info | 社区帖子分类 | 5 | 7 | 0 |
 | comment_info | 帖子评论 | 8 | 2014 | 2 |
-| forget_admin_password | 管理员找回密码 | 6 | 0 | 0 |
+| forget_admin_password | 管理员找回密码 | 6 | 0 | 1 |
 | order_detail_info | 订单明细 | 8 | 75 | 2 |
-| order_info | 订单 | 8 | 72 | 2 |
+| order_info | 订单 | 13 | 72 | 2 |
 | permission_info | 菜单/按钮权限（树形） | 13 | 45 | 0 |
 | photo_info | 商品图片 | 6 | 79 | 1 |
 | post_img_info | 帖子图片 | 6 | 351 | 1 |
@@ -33,6 +35,7 @@
 erDiagram
   comment_info }o--|| post_info : "post_id"
   comment_info }o--|| user_info : "user_id"
+  forget_admin_password }o--|| user_info : "admin_id"
   order_detail_info }o--|| order_info : "order_id"
   order_detail_info }o--|| product_info : "product_id"
   order_info }o--|| user_info : "user_id"
@@ -96,7 +99,9 @@ erDiagram
 | `update_time` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
 
-**索引**：UNIQUE PRIMARY(id)
+**索引**：UNIQUE PRIMARY(id)；fk_forget_admin_password_admin(admin_id)
+
+**外键**：admin_id → user_info.id
 
 ### order_detail_info — 订单明细（75 行）
 
@@ -120,15 +125,22 @@ erDiagram
 | 字段 | 类型 | 允许空 | 默认 | 说明 |
 |---|---|---|---|---|
 | `id` | int(11) | 否 |  | 自增 |
+| `order_no` | varchar(40) | 否 | '' | 对外订单号，唯一 |
 | `user_id` | int(11) | 否 |  | 用户id 外键 |
 | `address_id` | int(11) | 否 |  | 地址外键 |
 | `order_total_amount` | decimal(10, 2) | 否 |  |  |
 | `order_status` | varchar(255) | 否 |  | 订单状态 0待付款  1未发货 2发货 3退货 |
+| `order_status_code` | tinyint | 是 | 生成列 | `CAST(order_status AS UNSIGNED)` 的 STORED 生成列，只读 |
+| `pay_at` | datetime | 是 | NULL | 支付时间 |
+| `ship_at` | datetime | 是 | NULL | 发货时间 |
+| `return_at` | datetime | 是 | NULL | 退货时间 |
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
 
-**索引**：UNIQUE PRIMARY(id)；user_id(user_id)；address_id(address_id)
+**索引**：UNIQUE PRIMARY(id)；UNIQUE uk_order_info_order_no(order_no)；user_id(user_id)；address_id(address_id)；idx_order_info_status_code(order_status_code)
+
+**触发器**：`trg_order_info_order_no_bi`（BEFORE INSERT）在 `order_no` 为空时生成 `SO` + 32 位 UUID
 
 **外键**：user_id → user_info.id；address_id → user_address.id
 
@@ -150,7 +162,9 @@ erDiagram
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
 
-**索引**：UNIQUE PRIMARY(id)
+**索引**：UNIQUE PRIMARY(id)；idx_permission_parent(parent_id)
+
+**外键**：无（根节点用 `parent_id = 0` 表示，自引用外键需先改数据，见 [db-design/2026-12-10-foreign-keys.md](db-design/2026-12-10-foreign-keys.md)）
 
 ### photo_info — 商品图片（79 行）
 
@@ -347,9 +361,10 @@ erDiagram
 
 ## 发现的问题
 
+> 修复方案已拆分到 [`docs/db-design/`](db-design/)：外键见 [2026-12-10-foreign-keys.md](db-design/2026-12-10-foreign-keys.md)，其他结构问题见 [2026-12-10-structure-fixes.md](db-design/2026-12-10-structure-fixes.md)；唯一约束暂缓。
+
 ### 外键缺失
-- `permission_info.parent_id` 是自引用树结构，但没有外键，也没有索引；查某个节点的子节点会全表扫描
-- `forget_admin_password.admin_id` 指向 `user_info.id`，没有外键约束
+- `permission_info.parent_id` 已补索引，但自引用外键仍暂缓：根节点用 `parent_id = 0`，库里没有 `id = 0` 的行
 
 ### 唯一约束（按业务规则确认）
 - 建议加：`permission_info.permission_key`（权限标识重复会导致鉴权错乱）、`role_info.role_name`、`category_info.category_name`
@@ -362,13 +377,13 @@ erDiagram
 
 ### 其他
 - `product_info` 没有库存字段，下单时无法扣减库存，也无法防超卖
-- `order_info` 没有独立订单号，对外只能暴露自增 id，可被枚举
-- `order_info.order_status` 用 varchar 存数字状态，建议改 tinyint + 常量约定
+- `order_info.order_status` 仍用 varchar 存数字状态；已加只读生成列 `order_status_code` 过渡，第二阶段改 tinyint
 - `order_detail_info.product_count` 用 varchar 存数量，参与计算和排序会出错
-- `order_info` 缺少支付/发货/完成时间，无法统计履约时效
 - `post_info.praise` / `post_info.hate` 用 `longtext` 存点赞/点踩的用户列表，无法索引、无法统计、并发下会丢更新，应改为关联表
 - 全部 `datetime` 字段无时区语义，跨时区部署需要统一按 UTC 存取
 - `int(11)` 是旧版的显示宽度写法，MySQL 8.0.19+ 已废弃，新版本会忽略
+
+> 已修复项（订单号、履约时间、`forget_admin_password` 外键、`permission_info` 索引）不再列在这里，执行记录见 db-design 目录。
 
 ## 设计评价
 
@@ -384,5 +399,17 @@ erDiagram
 
 - 缺少业务唯一约束（分类名、权限标识可能重复）
 - 帖子点赞用长文本存列表，是最明显的一处反范式
-- 没有 `updated_at` 自动更新（依赖应用层写入，容易漏）
-- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）
+- 没有 `update_at` 自动更新（依赖应用层写入，容易漏）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 1 节
+- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 2–4 节
+
+## 相关设计文档
+
+变更设计按日期拆分在 [db-design/](db-design/)：
+
+| 日期 | 文档 | 状态 |
+|---|---|---|
+| 2026-12-10 | [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) | ⏳ 待实施 |
+| 2026-12-10 | [外键缺失](db-design/2026-12-10-foreign-keys.md) | 🚧 部分完成 |
+| 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
+
+命名与状态约定见 [db-design/README.md](db-design/README.md)。
