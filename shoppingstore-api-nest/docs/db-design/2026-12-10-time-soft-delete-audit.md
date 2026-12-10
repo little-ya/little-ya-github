@@ -1,26 +1,26 @@
 # 时间字段、软删除与审计设计（2026-12-10）
 
-> **状态：⏳ 待实施**（设计已定稿，尚未对实际库执行）
+> **状态：✅ 已完成（2026-12-10）**
 > 最后更新：2026-12-10
-> 关联脚本：暂无
+> 关联脚本：[../../prisma/sql/phase2-time-audit.sql](../../prisma/sql/phase2-time-audit.sql)、[../../prisma/sql/phase2-verify.sql](../../prisma/sql/phase2-verify.sql)
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
 ## 状态总览
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| `update_at` 数据库自动更新 | ⏳ 待实施 | 17 张表已有 `update_at`；`forget_admin_password` 的列名是 `update_time`，只改属性不改名 |
-| `deleted_at` 逻辑删除时间 | ⏳ 待实施 | 保留 `is_del` 作为唯一事实来源 |
-| 审计字段 `created_by` / `updated_by` / `deleted_by` | ⏳ 待实施 | 需要应用层从登录上下文写入 |
-| `is_del` → `deleted_at` 触发器 | ⏳ 待实施 | 18 张表共 36 个触发器 |
-| 历史 822 行 `deleted_at` 回填 | ⏳ 待实施 | 依赖列和触发器 |
-| 执行后 Prisma 同步 | ⏳ 待实施 | `pnpm prisma:pull && pnpm prisma:generate` |
+| `update_at` 数据库自动更新 | ✅ 已完成 | 17 张表 `update_at` + `forget_admin_password.update_time` 均已启用 ON UPDATE，实测刷新 |
+| `deleted_at` 逻辑删除时间 | ✅ 已完成 | 保留 `is_del` 作为唯一事实来源 |
+| 审计字段 `created_by` / `updated_by` / `deleted_by` | ✅ 已完成（列） | 列已建；由应用层从登录上下文写入，历史数据保持 NULL |
+| `is_del` → `deleted_at` 触发器 | ✅ 已完成 | 18 张表共 36 个触发器，过渡行为已实测 |
+| 历史 822 行 `deleted_at` 回填 | ✅ 已完成 | 822 行全部回填，无遗漏、无多余 |
+| 执行后 Prisma 同步 | ✅ 已完成 | `pnpm prisma:pull` 已拉取 72 个新字段，模型已同步 |
 
 ## 执行记录
 
 | 日期 | 内容 | 脚本 | 验证 |
 |---|---|---|---|
-| — | 尚未执行 | — | — |
+| 2026-12-10 | 18 表加列 + ON UPDATE + 36 触发器 + 822 行回填 | `prisma/sql/phase2-time-audit.sql` | 72 列 / 18 个 ON UPDATE / 回填 0 遗漏 0 多余；触发器行为事务内实测；Prisma 同步后 build/lint/单测/e2e 通过 |
 
 ## 1. 标准字段
 

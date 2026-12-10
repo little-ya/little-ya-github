@@ -95,7 +95,7 @@ ALTER TABLE order_info
 - 新 Nest 直接 `create` 时可以拿到触发器生成的订单号：已用 Prisma 7 + mariadb 适配器实测，未传 `order_no` 时返回值形如 `SOd77a8974f47c11f1ad92bf6de229253e`，只读生成列 `order_status_code` 同时返回 0；事务回滚后行数仍为 72。
 - 执行前停止应用和后台任务写入，验证通过后再恢复。预检查、备份和部分执行后的恢复见 [数据库恢复说明](../database-recovery.md)。
 
-后续对外 API 返回 `order_no`，内部关联仍用 `id`；旧的按 id 查询接口需要保留兼容或逐步下线。
+后续对外 API 返回 `order_no`，内部关联仍用 `id`。后端按重写推进，旧的按 id 查询接口不再保留，前端在联调阶段统一切换（见 [前端联调待办](2026-12-10-frontend-integration.md)）。
 
 ## 2.3 order_info.order_status 用 varchar 存数字
 
@@ -118,7 +118,7 @@ ALTER TABLE order_info
 
 > Prisma 注意：`prisma db pull` 会把生成列识别为普通 `Int?` 字段，但它是只读生成列，业务代码不要写 `order_status_code`，写入仍用 `order_status`。触发器也不会出现在 Prisma schema 中，仍以 `prisma/sql/` 脚本为准。
 
-第二阶段（旧后端/前端退役后）：把 `order_status` 改成 `TINYINT NOT NULL`，删除生成列，前端改为数字比较，并统一状态常量。
+第二阶段（前端切到新接口后）：把 `order_status` 改成 `TINYINT NOT NULL`，删除生成列，前端改为数字比较，并统一状态常量。
 
 ## 2.4 order_detail_info.product_count 用 varchar 存数量
 

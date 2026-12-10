@@ -6,28 +6,30 @@
 
 **18** 张表，**3671** 条记录，字符集 `utf8mb4` / 排序规则 `utf8mb4_general_ci`
 
+全部 18 张表的 `update_at`（`forget_admin_password` 为 `update_time`）已启用 `ON UPDATE CURRENT_TIMESTAMP`；每张表均含 `deleted_at` / `created_by` / `updated_by` / `deleted_by`（2026-12-10 phase2）。
+
 ## 总览
 
 | 表名 | 说明 | 字段 | 记录数 | 外键 |
 |---|---|---|---|---|
-| category_info | 社区帖子分类 | 5 | 7 | 0 |
-| comment_info | 帖子评论 | 8 | 2014 | 2 |
-| forget_admin_password | 管理员找回密码 | 6 | 0 | 1 |
-| order_detail_info | 订单明细 | 8 | 75 | 2 |
-| order_info | 订单 | 13 | 72 | 2 |
-| permission_info | 菜单/按钮权限（树形） | 13 | 45 | 0 |
-| photo_info | 商品图片 | 6 | 79 | 1 |
-| post_img_info | 帖子图片 | 6 | 351 | 1 |
-| post_info | 社区帖子 | 9 | 77 | 2 |
-| product_classfication | 商品分类 | 5 | 15 | 0 |
-| product_comment | 商品评价 | 8 | 5 | 3 |
-| product_info | 商品 | 9 | 44 | 1 |
-| role_info | 角色 | 5 | 8 | 0 |
-| role_permission_info | 角色-权限关联 | 6 | 535 | 2 |
-| shopping_car | 购物车 | 8 | 94 | 2 |
-| user_address | 收货地址 | 13 | 19 | 1 |
-| user_info | 用户/管理员 | 10 | 220 | 0 |
-| user_role_info | 用户-角色关联 | 6 | 11 | 2 |
+| category_info | 社区帖子分类 | 9 | 7 | 0 |
+| comment_info | 帖子评论 | 12 | 2014 | 2 |
+| forget_admin_password | 管理员找回密码 | 10 | 0 | 1 |
+| order_detail_info | 订单明细 | 12 | 75 | 2 |
+| order_info | 订单 | 17 | 72 | 2 |
+| permission_info | 菜单/按钮权限（树形） | 17 | 45 | 0 |
+| photo_info | 商品图片 | 10 | 79 | 1 |
+| post_img_info | 帖子图片 | 10 | 351 | 1 |
+| post_info | 社区帖子 | 13 | 77 | 2 |
+| product_classfication | 商品分类 | 9 | 15 | 0 |
+| product_comment | 商品评价 | 12 | 5 | 3 |
+| product_info | 商品 | 13 | 44 | 1 |
+| role_info | 角色 | 9 | 8 | 0 |
+| role_permission_info | 角色-权限关联 | 10 | 535 | 2 |
+| shopping_car | 购物车 | 12 | 94 | 2 |
+| user_address | 收货地址 | 17 | 19 | 1 |
+| user_info | 用户/管理员 | 14 | 220 | 0 |
+| user_role_info | 用户-角色关联 | 10 | 11 | 2 |
 
 ## ER 关系
 
@@ -68,6 +70,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)
 
@@ -83,6 +89,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；post_id(post_id)；user_id(user_id)
 
@@ -98,6 +108,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_time` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；fk_forget_admin_password_admin(admin_id)
 
@@ -115,6 +129,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；order_id(order_id)；product_id(product_id)
 
@@ -137,6 +155,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；UNIQUE uk_order_info_order_no(order_no)；user_id(user_id)；address_id(address_id)；idx_order_info_status_code(order_status_code)
 
@@ -161,6 +183,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；idx_permission_parent(parent_id)
 
@@ -176,6 +202,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；product_id(product_id)
 
@@ -191,6 +221,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；post_id(post_id)
 
@@ -209,6 +243,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；category_id(category_id)；user_id(user_id)
 
@@ -223,6 +261,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)
 
@@ -238,6 +280,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；product_id(product_id)；user_id(user_id)；order_id(order_id)
 
@@ -256,6 +302,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；classfication_id(classfication_id)
 
@@ -270,6 +320,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)
 
@@ -283,6 +337,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；role_id(role_id)；permission_id(permission_id)
 
@@ -300,6 +358,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；product_id(product_id)；user_id(user_id)
 
@@ -322,6 +384,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；user_province(province)；user_city(city)；user_area(area)；user_address_detail(address_detail)；user_id(user_id)
 
@@ -341,6 +407,10 @@ erDiagram
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)
 
@@ -354,6 +424,10 @@ erDiagram
 | `create_at` | datetime | 是 | NULL |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
+| `deleted_at` | datetime | 是 | NULL | 逻辑删除时间 |
+| `created_by` | int | 是 | NULL | 创建人 user_info.id |
+| `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
+| `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
 **索引**：UNIQUE PRIMARY(id)；user_id(user_id)；role_id(role_id)
 

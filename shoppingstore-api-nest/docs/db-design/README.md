@@ -24,9 +24,10 @@
 
 | 日期 | 文档 | 范围 | 总体状态 | 关联脚本 |
 |---|---|---|---|---|
-| 2026-12-10 | [时间字段、软删除与审计](2026-12-10-time-soft-delete-audit.md) | `update_at` 自动更新、`deleted_at`、审计字段 | ⏳ 待实施 | — |
+| 2026-12-10 | [时间字段、软删除与审计](2026-12-10-time-soft-delete-audit.md) | `update_at` 自动更新、`deleted_at`、审计字段 | ✅ 已完成 | `prisma/sql/phase2-time-audit.sql` |
 | 2026-12-10 | [外键缺失](2026-12-10-foreign-keys.md) | `permission_info`、`forget_admin_password` | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
 | 2026-12-10 | [其他结构问题](2026-12-10-structure-fixes.md) | 库存、订单号、状态类型、数量、履约时间、点赞表、时区 | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
+| 2026-12-10 | [前端联调待办](2026-12-10-frontend-integration.md) | 重写后端后需要前端配合的变更记录 | ⏳ 持续记录 | — |
 
 暂缓项：业务唯一约束（`permission_key`、`role_name`、`category_name` 等）和 `permission_info.parent_id` 自引用外键（方案已给出、暂缓实施），均不列入本轮完成范围。
 
@@ -44,9 +45,20 @@
 
 脚本：[../../prisma/sql/phase1-safe.sql](../../prisma/sql/phase1-safe.sql)
 
+## 已完成（2026-12-10，phase2-time-audit）
+
+| 变更 | 验证结果 |
+|---|---|
+| 18 张表 `deleted_at` / `created_by` / `updated_by` / `deleted_by` | 共 72 列，全部存在 |
+| `update_at` 自动更新（`forget_admin_password` 为 `update_time`） | 18 个列均带 `ON UPDATE CURRENT_TIMESTAMP`，实测刷新 |
+| 36 个 `is_del` → `deleted_at` 触发器 | 事务内实测插入/删除/恢复/再次更新语义正确 |
+| 822 行历史 `deleted_at` 回填 | 0 行遗漏、0 行多余 |
+| Prisma 模型同步 | `db pull` 后 build / lint / 单测 / e2e 全部通过 |
+
+脚本：[../../prisma/sql/phase2-time-audit.sql](../../prisma/sql/phase2-time-audit.sql)；校验：[../../prisma/sql/phase2-verify.sql](../../prisma/sql/phase2-verify.sql)
+
 ## 待完成概览
 
-- ⏳ 时间字段、软删除、审计字段与 822 行 `deleted_at` 回填。
 - ⏳ 商品库存 `stock` 与下单原子扣减。
 - ⏳ `product_count` 改 INT（需订单联调）。
 - ⏳ `post_reaction` 关联表与历史数据回填。
@@ -57,8 +69,10 @@
 
 ## 跨文档实施顺序
 
+后端按「重写」推进：新 Nest 直接实现目标设计，旧 Express 只作行为参照。因此需要前端配合的改动统一记录在 [前端联调待办](2026-12-10-frontend-integration.md)，联调阶段集中修改，不在模块开发期间顺手改前端。
+
 1. ✅ 第一批（2026-12-10）：低风险 DDL，已完成并验证。
-2. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减。
-3. ⏳ 需要业务决策：`stock` 初始值、`order_no` 对外暴露与旧接口兼容、时区历史数据是否转换。
-4. ⏸ 旧后端退役后再做：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。
-5. ⏳ 时间字段/软删除/审计：方案已定，待排期执行。
+2. ✅ 第二批（2026-12-10）：时间字段/软删除/审计，已完成并验证。
+3. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减，随订单模块实施。
+4. ⏳ 需要业务决策：`stock` 初始值、时区历史数据是否转换。
+5. ⏳ 前端转换完成后：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。
