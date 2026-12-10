@@ -15,7 +15,7 @@
 | 框架 | NestJS 12 | Express 4 |
 | 语言 | TypeScript（strict） | JavaScript |
 | 运行时 | Node.js >= 22（ESM） | Node 14/16 |
-| ORM | Prisma（计划） | 手写 SQL + mysql2 |
+| ORM | Prisma 7（已接入） | 手写 SQL + mysql2 |
 | 数据库 | MySQL 8+ | MySQL 5.7 |
 | 鉴权 | `@nestjs/passport` + JWT + RBAC Guard（计划） | 手写 jwt + permissionCheck |
 | 校验 | `class-validator` + DTO（计划） | 无 |
@@ -25,7 +25,7 @@
 
 ## 运行
 
-需要 Node.js 22 以上。如果 `node -v` 是 20，先切版本：
+需要 Node.js 22.12 以上（Prisma 7 的运行时要求）。如果 `node -v` 是 20，先切版本：
 
 ```bash
 nvm alias default 22.23.1   # 或你本机已有的 22.x
@@ -33,15 +33,28 @@ nvm alias default 22.23.1   # 或你本机已有的 22.x
 
 ```bash
 pnpm install
-pnpm start:dev     # http://localhost:3000
+pnpm start:dev     # http://localhost:3002（3000/3001 被本机其他项目占用）
 pnpm test          # 单元测试
 pnpm build         # 产物在 dist/
 ```
 
+## 数据库
+
+连接使用专用账号 `nest_app`，不要用 root。首次配置：
+
+```bash
+cp .env.example .env          # 已存在则跳过
+# 编辑 .env，把 DATABASE_URL 里的 CHANGE_ME 换成真实密码
+pnpm prisma:pull             # 从现有 shopping_store 库反向生成模型到 prisma/schema.prisma
+```
+
+其他 Prisma 命令：`pnpm prisma:generate`（重新生成 Client）、`pnpm prisma:studio`（可视化查看数据）。
+`src/generated/prisma/` 是生成产物，不提交。
+
 当前只有一个占位接口：
 
 ```bash
-curl http://localhost:3000/
+curl http://localhost:3002/
 # Hello World!
 ```
 
@@ -67,8 +80,14 @@ src/
 ├── main.ts           # 启动入口
 ├── app.module.ts     # 根模块
 ├── app.controller.ts # 占位控制器
-└── app.service.ts    # 占位服务
+├── app.service.ts    # 占位服务
+├── prisma/           # PrismaModule / PrismaService
+└── generated/        # Prisma Client 生成产物（不提交）
 
+prisma/
+└── schema.prisma     # 数据模型（由 prisma db pull 生成）
+
+prisma7.config.ts     # Prisma 7 配置（读取 DATABASE_URL）
 test/                 # e2e 测试
 docs/
 ├── database-schema.md      # 18 张表的完整设计（从 dump 反解）

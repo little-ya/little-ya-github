@@ -1,0 +1,288 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model category_info {
+  id            Int         @id @default(autoincrement())
+  category_name String      @db.VarChar(255)
+  create_at     DateTime    @db.DateTime(0)
+  update_at     DateTime?   @db.DateTime(0)
+  is_del        Boolean     @default(false)
+  post_info     post_info[]
+}
+
+model comment_info {
+  id           Int       @id @default(autoincrement())
+  comment_text String    @db.LongText
+  user_id      Int
+  post_id      Int
+  is_show      Boolean   @default(true)
+  create_at    DateTime  @db.DateTime(0)
+  update_at    DateTime? @db.DateTime(0)
+  is_del       Boolean   @default(false)
+  post_info    post_info @relation(fields: [post_id], references: [id], onUpdate: Restrict, map: "comment_info_ibfk_1")
+  user_info    user_info @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "comment_info_ibfk_2")
+
+  @@index([post_id], map: "post_id")
+  @@index([user_id], map: "user_id")
+}
+
+model forget_admin_password {
+  id          Int       @id @default(autoincrement())
+  random_temp String    @db.VarChar(36)
+  admin_id    Int
+  create_at   DateTime  @db.DateTime(0)
+  update_time DateTime? @db.DateTime(0)
+  is_del      Boolean   @default(false)
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model order_detail_info {
+  id            Int          @id @default(autoincrement())
+  order_id      Int
+  product_id    Int
+  product_count String       @db.VarChar(255)
+  product_price Decimal      @db.Decimal(10, 2)
+  create_at     DateTime     @db.DateTime(0)
+  update_at     DateTime?    @db.DateTime(0)
+  is_del        Boolean      @default(false)
+  order_info    order_info   @relation(fields: [order_id], references: [id], onUpdate: Restrict, map: "order_detail_info_ibfk_1")
+  product_info  product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "order_detail_info_ibfk_2")
+
+  @@index([order_id], map: "order_id")
+  @@index([product_id], map: "product_id")
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model order_info {
+  id                 Int                 @id @default(autoincrement())
+  user_id            Int
+  address_id         Int
+  order_total_amount Decimal             @db.Decimal(10, 2)
+  order_status       String              @db.VarChar(255)
+  create_at          DateTime            @db.DateTime(0)
+  update_at          DateTime?           @db.DateTime(0)
+  is_del             Boolean             @default(false)
+  order_detail_info  order_detail_info[]
+  user_info          user_info           @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "order_info_ibfk_1")
+  user_address       user_address        @relation(fields: [address_id], references: [id], onUpdate: Restrict, map: "order_info_ibfk_2")
+  product_comment    product_comment[]
+
+  @@index([address_id], map: "address_id")
+  @@index([user_id], map: "user_id")
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model permission_info {
+  id                   Int                    @id @default(autoincrement())
+  permission_name      String                 @db.VarChar(255)
+  permission_type      Int
+  permission_key       String                 @db.VarChar(255)
+  icon                 String?                @db.VarChar(255)
+  route_path           String?                @db.VarChar(255)
+  component_path       String?                @db.VarChar(255)
+  parent_id            Int
+  sort                 Int                    @default(0)
+  marks                String?                @db.VarChar(255)
+  create_at            DateTime               @db.DateTime(0)
+  update_at            DateTime?              @db.DateTime(0)
+  is_del               Boolean                @default(false)
+  role_permission_info role_permission_info[]
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model photo_info {
+  id           Int          @id @default(autoincrement())
+  product_id   Int
+  img_url      String       @db.VarChar(255)
+  create_at    DateTime     @db.DateTime(0)
+  update_at    DateTime?    @db.DateTime(0)
+  is_del       Boolean      @default(false)
+  product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "photo_info_ibfk_1")
+
+  @@index([product_id], map: "product_id")
+}
+
+model post_img_info {
+  id        Int       @id @default(autoincrement())
+  post_id   Int
+  img_url   String    @db.VarChar(255)
+  create_at DateTime  @db.DateTime(0)
+  update_at DateTime? @db.DateTime(0)
+  is_del    Boolean   @default(false)
+  post_info post_info @relation(fields: [post_id], references: [id], onUpdate: Restrict, map: "post_img_info_ibfk_1")
+
+  @@index([post_id], map: "post_id")
+}
+
+model post_info {
+  id            Int             @id @default(autoincrement())
+  user_id       Int
+  post_content  String          @db.LongText
+  category_id   Int
+  praise        String?         @db.LongText
+  hate          String?         @db.LongText
+  create_at     DateTime        @db.DateTime(0)
+  update_at     DateTime?       @db.DateTime(0)
+  is_del        Boolean         @default(false)
+  comment_info  comment_info[]
+  post_img_info post_img_info[]
+  category_info category_info   @relation(fields: [category_id], references: [id], onUpdate: Restrict, map: "post_info_ibfk_1")
+  user_info     user_info       @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "post_info_ibfk_2")
+
+  @@index([category_id], map: "category_id")
+  @@index([user_id], map: "user_id")
+}
+
+model product_classfication {
+  id           Int            @id @default(autoincrement())
+  product_type String         @db.VarChar(255)
+  create_at    DateTime       @db.DateTime(0)
+  update_at    DateTime?      @db.DateTime(0)
+  is_del       Boolean        @default(false)
+  product_info product_info[]
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model product_comment {
+  id           Int          @id @default(autoincrement())
+  product_id   Int
+  user_id      Int
+  order_id     Int
+  comment      String       @db.VarChar(255)
+  create_at    DateTime     @db.DateTime(0)
+  update_at    DateTime?    @db.DateTime(0)
+  is_del       Boolean      @default(false)
+  product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_1")
+  user_info    user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_2")
+  order_info   order_info   @relation(fields: [order_id], references: [id], onUpdate: Restrict, map: "product_comment_ibfk_3")
+
+  @@index([order_id], map: "order_id")
+  @@index([product_id], map: "product_id")
+  @@index([user_id], map: "user_id")
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model product_info {
+  id                    Int                   @id @default(autoincrement())
+  product_name          String                @db.VarChar(255)
+  product_size          String                @db.VarChar(255)
+  product_price         Decimal               @db.Decimal(10, 2)
+  product_detail        String                @db.VarChar(255)
+  classfication_id      Int
+  create_at             DateTime              @db.DateTime(0)
+  update_at             DateTime?             @db.DateTime(0)
+  is_del                Boolean               @default(false)
+  order_detail_info     order_detail_info[]
+  photo_info            photo_info[]
+  product_comment       product_comment[]
+  product_classfication product_classfication @relation(fields: [classfication_id], references: [id], onUpdate: Restrict, map: "product_info_ibfk_1")
+  shopping_car          shopping_car[]
+
+  @@index([classfication_id], map: "classfication_id")
+}
+
+model role_info {
+  id                   Int                    @id @default(autoincrement())
+  role_name            String                 @db.VarChar(255)
+  create_at            DateTime               @db.DateTime(0)
+  update_at            DateTime?              @db.DateTime(0)
+  is_del               Boolean                @default(false)
+  role_permission_info role_permission_info[]
+  user_role_info       user_role_info[]
+}
+
+model role_permission_info {
+  id              Int             @id @default(autoincrement())
+  role_id         Int
+  permission_id   Int
+  create_at       DateTime        @db.DateTime(0)
+  update_at       DateTime?       @db.DateTime(0)
+  is_del          Boolean         @default(false)
+  role_info       role_info       @relation(fields: [role_id], references: [id], onUpdate: Restrict, map: "role_permission_info_ibfk_1")
+  permission_info permission_info @relation(fields: [permission_id], references: [id], onUpdate: Restrict, map: "role_permission_info_ibfk_2")
+
+  @@index([permission_id], map: "permission_id")
+  @@index([role_id], map: "role_id")
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model shopping_car {
+  id           Int          @id @default(autoincrement())
+  product_id   Int
+  user_id      Int
+  selected     Int          @default(0)
+  count        Int
+  create_at    DateTime     @db.DateTime(0)
+  update_at    DateTime?    @db.DateTime(0)
+  is_del       Boolean      @default(false)
+  product_info product_info @relation(fields: [product_id], references: [id], onUpdate: Restrict, map: "shopping_car_ibfk_1")
+  user_info    user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "shopping_car_ibfk_2")
+
+  @@index([product_id], map: "product_id")
+  @@index([user_id], map: "user_id")
+}
+
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model user_address {
+  id                 Int          @id @default(autoincrement())
+  receiver_name      String       @db.VarChar(255)
+  receiver_phone     String       @db.VarChar(255)
+  is_default_address Boolean
+  is_checked         Boolean
+  user_id            Int
+  province           String       @db.VarChar(255)
+  city               String       @db.VarChar(255)
+  area               String       @db.VarChar(255)
+  address_detail     String       @db.VarChar(255)
+  create_at          DateTime     @db.DateTime(0)
+  update_at          DateTime?    @db.DateTime(0)
+  is_del             Boolean      @default(false)
+  order_info         order_info[]
+  user_info          user_info    @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "user_address_ibfk_1")
+
+  @@index([address_detail], map: "user_address_detail")
+  @@index([area], map: "user_area")
+  @@index([city], map: "user_city")
+  @@index([user_id], map: "user_id")
+  @@index([province], map: "user_province")
+}
+
+model user_info {
+  id              Int               @id @default(autoincrement())
+  account         String            @db.VarChar(255)
+  password        String            @db.VarChar(36)
+  nick_name       String            @db.VarChar(255)
+  avatar          String            @db.VarChar(255)
+  telephone       String            @db.VarChar(255)
+  email           String            @db.VarChar(255)
+  create_at       DateTime          @db.DateTime(0)
+  update_at       DateTime?         @db.DateTime(0)
+  is_del          Boolean           @default(false)
+  comment_info    comment_info[]
+  order_info      order_info[]
+  post_info       post_info[]
+  product_comment product_comment[]
+  shopping_car    shopping_car[]
+  user_address    user_address[]
+  user_role_info  user_role_info[]
+}
+
+model user_role_info {
+  id        Int       @id @default(autoincrement())
+  user_id   Int
+  role_id   Int
+  create_at DateTime? @db.DateTime(0)
+  update_at DateTime? @db.DateTime(0)
+  is_del    Boolean   @default(false)
+  user_info user_info @relation(fields: [user_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_1")
+  role_info role_info @relation(fields: [role_id], references: [id], onUpdate: Restrict, map: "user_role_info_ibfk_2")
+
+  @@index([role_id], map: "role_id")
+  @@index([user_id], map: "user_id")
+}

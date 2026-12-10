@@ -1,0 +1,2 @@
+# Prisma 生成的 Client，由 pnpm prisma:generate / pnpm build 产出
+/src/generated/prisma/
