@@ -1,6 +1,8 @@
 # shopping_store 数据库设计
 
 > 从 `shopping_store.sql` 反解（Navicat 导出，源库 MySQL 5.7.43，含数据）
+>
+> 变更设计已拆分到 [`docs/db-design/`](db-design/)（按日期归档，含完成状态）；本文件只描述当前库结构。
 
 **18** 张表，**3671** 条记录，字符集 `utf8mb4` / 排序规则 `utf8mb4_general_ci`
 
@@ -347,6 +349,8 @@ erDiagram
 
 ## 发现的问题
 
+> 修复方案已拆分到 [`docs/db-design/`](db-design/)：外键见 [2026-12-10-foreign-keys.md](db-design/2026-12-10-foreign-keys.md)，其他结构问题见 [2026-12-10-structure-fixes.md](db-design/2026-12-10-structure-fixes.md)；唯一约束暂缓。
+
 ### 外键缺失
 - `permission_info.parent_id` 是自引用树结构，但没有外键，也没有索引；查某个节点的子节点会全表扫描
 - `forget_admin_password.admin_id` 指向 `user_info.id`，没有外键约束
@@ -384,5 +388,18 @@ erDiagram
 
 - 缺少业务唯一约束（分类名、权限标识可能重复）
 - 帖子点赞用长文本存列表，是最明显的一处反范式
-- 没有 `updated_at` 自动更新（依赖应用层写入，容易漏）
-- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）
+- 没有 `update_at` 自动更新（依赖应用层写入，容易漏）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 1 节
+- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 2–4 节
+
+## 相关设计文档
+
+变更设计按日期拆分在 [db-design/](db-design/)：
+
+| 日期 | 文档 | 状态 |
+|---|---|---|
+| 2026-12-10 | [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) | ⏳ 待实施 |
+| 2026-12-10 | [外键缺失](db-design/2026-12-10-foreign-keys.md) | 🚧 部分完成 |
+| 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
+
+命名与状态约定见 [db-design/README.md](db-design/README.md)。
+
