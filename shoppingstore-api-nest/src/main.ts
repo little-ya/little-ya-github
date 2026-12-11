@@ -1,10 +1,15 @@
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module.js';
+import { configureApp } from './app-setup.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService);
+  const logger = new Logger('Bootstrap');
+
+  configureApp(app);
 
   // 允许前端联调
   app.enableCors();
@@ -13,7 +18,8 @@ async function bootstrap() {
 
   const port = Number(config.get('PORT') ?? 3000);
   await app.listen(port);
-  console.log(`API 已启动: http://localhost:${port}`);
+  logger.log(`API 已启动: http://localhost:${port}`);
+  logger.log(`Swagger 文档: http://localhost:${port}/docs`);
 }
 
 await bootstrap();

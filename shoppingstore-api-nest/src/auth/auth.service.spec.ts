@@ -1,0 +1,253 @@
+import { createHash } from 'node:crypto';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import type { PrismaService } from '../prisma/prisma.service.js';
+import { AuthService } from './auth.service.js';
+import { PasswordService } from './password.service.js';
+
+interface MockPrisma {
+  user_info: {
+    findFirst: ReturnType<typeof vi.fn>;
+    create: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+  };
+  user_role_info: {
+    findMany: ReturnType<typeof vi.fn>;
+  };
+}
+
+function createMockPrisma(): MockPrisma {
+  return {
+    user_info: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+    user_role_info: {
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+  };
+}
+
+describe('AuthService', () => {
+  let prisma: MockPrisma;
+  let passwordService: PasswordService;
+  let jwtService: JwtService;
+  let service: AuthService;
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    passwordService = new PasswordService();
+    jwtService = new JwtService({ secret: 's'.repeat(32) });
+    service = new AuthService(
+      prisma as unknown as PrismaService,
+      passwordService,
+      jwtService,
+    );
+  });
+
+  describe('register', () => {
+    it('creates user with bcrypt hash and returns token without password', async () => {
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      prisma.user_info.create.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 221,
+          ...data,
+        }),
+      );
+
+      const validInput = 'a'.repeat(10);
+      const res = await service.register({
+        account: 'alice',
+        password: validInput,
+      });
+
+      expect(prisma.user_info.create).toHaveBeenCalledTimes(1);
+      const createArg = prisma.user_info.create.mock.calls[0][0] as {
+        data: {
+          password: string;
+          nick_name: string;
+          avatar: string;
+          telephone: string;
+          email: string;
+        };
+      };
+      expect(createArg.data.password).toMatch(/^\$2[aby]\$/);
+      expect(createArg.data.nick_name).toBe('alice');
+      expect(createArg.data.avatar).toBe('');
+      expect(createArg.data.telephone).toBe('');
+      expect(createArg.data.email).toBe('');
+
+      expect(res.accessToken).toEqual(expect.any(String));
+      expect(res.user).toEqual({
+        id: 221,
+        account: 'alice',
+        nick_name: 'alice',
+        avatar: '',
+        telephone: '',
+        email: '',
+      });
+      expect('password' in res.user).toBe(false);
+    });
+
+    it('throws ConflictException when active account already exists', async () => {
+      prisma.user_info.findFirst.mockResolvedValue({ id: 1, account: 'alice' });
+
+      await expect(
+        service.register({ account: 'alice', password: 'a'.repeat(10) }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.user_info.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('login', () => {
+    it('logs in bcrypt user, returns token, user, roles, permissionKeys and tree', async () => {
+      const bcryptHash = await passwordService.hash('123456');
+      prisma.user_info.findFirst.mockResolvedValue({
+        id: 1,
+        account: 'zhang',
+        password: bcryptHash,
+        nick_name: '管理员',
+        avatar: '/a.png',
+        telephone: '13800000000',
+        email: 'a@example.com',
+        is_del: false,
+      });
+      prisma.user_role_info.findMany.mockResolvedValue([
+        {
+          role_info: {
+            role_name: '超级管理员',
+            role_permission_info: [
+              {
+                permission_info: {
+                  id: 1,
+                  permission_name: '系统管理',
+                  permission_type: 0,
+                  permission_key: 'system',
+                  icon: 'setting',
+                  route_path: '/system',
+                  component_path: null,
+                  parent_id: 0,
+                  sort: 1,
+                  is_del: false,
+                },
+              },
+              {
+                permission_info: {
+                  id: 2,
+                  permission_name: '用户管理',
+                  permission_type: 1,
+                  permission_key: 'system:user',
+                  icon: 'user',
+                  route_path: '/system/user',
+                  component_path: '/views/user/UserList',
+                  parent_id: 1,
+                  sort: 1,
+                  is_del: false,
+                },
+              },
+            ],
+          },
+        },
+      ]);
+
+      const res = await service.login({ account: 'zhang', password: '123456' });
+
+      expect(res.accessToken).toEqual(expect.any(String));
+      expect(res.user).toEqual({
+        id: 1,
+        account: 'zhang',
+        nick_name: '管理员',
+        avatar: '/a.png',
+        telephone: '13800000000',
+        email: 'a@example.com',
+      });
+      expect(res.roles).toEqual(['超级管理员']);
+      expect(res.permissionKeys).toEqual(['system', 'system:user']);
+      expect(res.permissionTree).toHaveLength(1);
+      expect(res.permissionTree[0].children).toHaveLength(1);
+      expect(prisma.user_info.update).not.toHaveBeenCalled();
+    });
+
+    it('upgrades legacy MD5 password to bcrypt on successful login', async () => {
+      const legacyMd5 = createHash('md5').update('123456').digest('hex');
+      prisma.user_info.findFirst.mockResolvedValue({
+        id: 2,
+        account: 'legacy',
+        password: legacyMd5,
+        nick_name: '旧账号',
+        avatar: '',
+        telephone: '',
+        email: '',
+        is_del: false,
+      });
+      prisma.user_info.update.mockResolvedValue({ id: 2 });
+
+      const res = await service.login({
+        account: 'legacy',
+        password: '123456',
+      });
+
+      expect(res.accessToken).toEqual(expect.any(String));
+      expect(prisma.user_info.update).toHaveBeenCalledTimes(1);
+      const updateArg = prisma.user_info.update.mock.calls[0][0] as {
+        where: { id: number };
+        data: { password: string };
+      };
+      expect(updateArg.where).toEqual({ id: 2 });
+      expect(updateArg.data.password).toMatch(/^\$2[aby]\$/);
+    });
+
+    it('still succeeds when lazy bcrypt upgrade write-back fails', async () => {
+      const legacyMd5 = createHash('md5').update('123456').digest('hex');
+      prisma.user_info.findFirst.mockResolvedValue({
+        id: 2,
+        account: 'legacy',
+        password: legacyMd5,
+        nick_name: '旧账号',
+        avatar: '',
+        telephone: '',
+        email: '',
+        is_del: false,
+      });
+      prisma.user_info.update.mockRejectedValue(new Error('db busy'));
+
+      const res = await service.login({
+        account: 'legacy',
+        password: '123456',
+      });
+      expect(res.user.id).toBe(2);
+    });
+
+    it('throws UnauthorizedException for missing user or wrong password', async () => {
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      await expect(
+        service.login({ account: 'nobody', password: '123456' }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      const bcryptHash = await passwordService.hash('123456');
+      prisma.user_info.findFirst.mockResolvedValue({
+        id: 1,
+        account: 'zhang',
+        password: bcryptHash,
+        nick_name: '管理员',
+        avatar: '',
+        telephone: '',
+        email: '',
+        is_del: false,
+      });
+      await expect(
+        service.login({ account: 'zhang', password: 'wrong' }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('getProfile', () => {
+    it('throws UnauthorizedException when user does not exist or is soft-deleted', async () => {
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      await expect(service.getProfile(999)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+  });
+});
