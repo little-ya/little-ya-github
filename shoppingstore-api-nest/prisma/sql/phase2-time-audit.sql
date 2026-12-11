@@ -15,45 +15,82 @@
 -- 执行前：
 --   - 用 root 或具备 DDL / TRIGGER 权限的迁移账号；nest_app 只有 DML 权限
 --   - 停止旧后端与应用写入，执行完再恢复（避免加列到建触发器之间漏写 deleted_at）
---   - 先备份（写入仓库已忽略的 backups/）：
---     mkdir -p backups && mysqldump -u root -p --single-transaction --set-gtid-purged=OFF \
---       --routines --triggers shopping_store \
---       > backups/shopping_store_backup_before_phase2.sql
---   - 本脚本假设目标列与触发器尚不存在，只能执行一次；重复执行会报 Duplicate 错误
+--   - 先按 docs/database-recovery.md 第 4 步保存独立的迁移前备份，记录导出的路径
+--   - 本脚本假设目标列与触发器尚不存在；重复执行会在预检查中止
 --   - 触发器为单语句写法，不需要 DELIMITER，CLI 和图形客户端都能直接执行
 --   - 回填语句带 update_at = update_at 自赋值，避免 ON UPDATE 把历史最后修改时间刷成迁移时间
 --     （2026-12-10 首轮执行版本漏了自赋值，822 行 update_at 被刷新；
 --     已用 phase2-restore-update-at.sql 从备份恢复）
 --
 -- 执行方式：
---   mysql -u root -p shopping_store < prisma/sql/phase2-time-audit.sql
+--   mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store < prisma/sql/phase2-time-audit.sql
 -- ============================================================
 
 USE shopping_store;
 SET NAMES utf8mb4;
 
 -- ---------- 执行前检查（预期 0 / 0 / 0） ----------
--- 已存在的第二批列数，预期 0
-SELECT COUNT(*) AS phase2_column_exists
-FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = 'shopping_store'
-  AND COLUMN_NAME IN ('deleted_at', 'created_by', 'updated_by', 'deleted_by');
+-- 清单与下方 ALTER TABLE 一致。缺表或同名视图均视为缺少必需列。
+WITH phase2_targets (table_name) AS (
+  SELECT 'category_info' UNION ALL
+  SELECT 'comment_info' UNION ALL
+  SELECT 'order_detail_info' UNION ALL
+  SELECT 'order_info' UNION ALL
+  SELECT 'permission_info' UNION ALL
+  SELECT 'photo_info' UNION ALL
+  SELECT 'post_img_info' UNION ALL
+  SELECT 'post_info' UNION ALL
+  SELECT 'product_classfication' UNION ALL
+  SELECT 'product_comment' UNION ALL
+  SELECT 'product_info' UNION ALL
+  SELECT 'role_info' UNION ALL
+  SELECT 'role_permission_info' UNION ALL
+  SELECT 'shopping_car' UNION ALL
+  SELECT 'user_address' UNION ALL
+  SELECT 'user_info' UNION ALL
+  SELECT 'user_role_info' UNION ALL
+  SELECT 'forget_admin_password'
+),
+phase2_table_checks AS (
+  SELECT target.table_name,
+         COUNT(CASE WHEN c.COLUMN_NAME IN (
+           'is_del', 'create_at',
+           IF(target.table_name = 'forget_admin_password', 'update_time', 'update_at')
+         ) THEN 1 END) AS base_columns,
+         COUNT(CASE WHEN c.COLUMN_NAME IN ('deleted_at', 'created_by', 'updated_by', 'deleted_by')
+                    THEN 1 END) AS existing_phase2_columns
+  FROM phase2_targets AS target
+  LEFT JOIN information_schema.TABLES AS t
+    ON t.TABLE_SCHEMA = 'shopping_store' AND t.TABLE_NAME = target.table_name
+   AND t.TABLE_TYPE = 'BASE TABLE'
+  LEFT JOIN information_schema.COLUMNS AS c
+    ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+  GROUP BY target.table_name
+)
+SELECT SUM(existing_phase2_columns),
+       SUM(base_columns <> 3),
+       -- MySQL 的触发器名称在库内唯一，即使同名触发器建在其他表上也会冲突。
+       (SELECT COUNT(*)
+        FROM information_schema.TRIGGERS AS tr
+        JOIN phase2_targets AS target ON tr.TRIGGER_NAME IN (
+          CONCAT('trg_', target.table_name, '_deleted_bi'),
+          CONCAT('trg_', target.table_name, '_deleted_bu')
+        )
+        WHERE tr.TRIGGER_SCHEMA = 'shopping_store')
+INTO @phase2_column_exists, @phase2_tables_missing_base_columns, @phase2_trigger_exists
+FROM phase2_table_checks;
 
--- 缺 is_del 或 create_at 的表数，预期 0
-SELECT COUNT(*) AS tables_missing_base_columns
-FROM information_schema.TABLES AS t
-WHERE t.TABLE_SCHEMA = 'shopping_store'
-  AND (SELECT COUNT(*) FROM information_schema.COLUMNS AS c
-        WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
-          AND c.COLUMN_NAME IN ('is_del', 'create_at')) <> 2;
+SELECT @phase2_column_exists AS phase2_column_exists,
+       @phase2_tables_missing_base_columns AS tables_missing_base_columns,
+       @phase2_trigger_exists AS phase2_trigger_exists;
 
--- 已有第二批触发器的数量，预期 0
-SELECT COUNT(*) AS phase2_trigger_exists
-FROM information_schema.TRIGGERS
-WHERE TRIGGER_SCHEMA = 'shopping_store'
-  AND TRIGGER_NAME LIKE 'trg\_%\_deleted\_b%';
+-- 任一预检查不满足时中止，避免在部分执行的库上继续加列
+DO (SELECT 1 UNION ALL SELECT 1
+    WHERE @phase2_column_exists <> 0
+       OR @phase2_tables_missing_base_columns <> 0
+       OR @phase2_trigger_exists <> 0);
 
--- 待回填行数（is_del = 1），执行后会清零
+-- 待回填行数，仅在预检查确认目标表和必需列都存在后统计
 SELECT SUM(is_del = 1) AS rows_to_backfill FROM (
   SELECT is_del FROM category_info UNION ALL
   SELECT is_del FROM comment_info UNION ALL
@@ -74,20 +111,6 @@ SELECT SUM(is_del = 1) AS rows_to_backfill FROM (
   SELECT is_del FROM user_role_info UNION ALL
   SELECT is_del FROM forget_admin_password
 ) AS all_rows;
-
--- 任一预检查不满足时中止，避免在部分执行的库上继续加列
-DO (SELECT 1 UNION ALL SELECT 1
-    WHERE (SELECT COUNT(*) FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = 'shopping_store'
-              AND COLUMN_NAME IN ('deleted_at', 'created_by', 'updated_by', 'deleted_by')) <> 0
-       OR (SELECT COUNT(*) FROM information_schema.TABLES AS t
-            WHERE t.TABLE_SCHEMA = 'shopping_store'
-              AND (SELECT COUNT(*) FROM information_schema.COLUMNS AS c
-                    WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
-                      AND c.COLUMN_NAME IN ('is_del', 'create_at')) <> 2) <> 0
-       OR (SELECT COUNT(*) FROM information_schema.TRIGGERS
-            WHERE TRIGGER_SCHEMA = 'shopping_store'
-              AND TRIGGER_NAME LIKE 'trg\_%\_deleted\_b%') <> 0);
 
 -- ---------- 1. 加列 ----------
 ALTER TABLE category_info

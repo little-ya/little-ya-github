@@ -55,6 +55,25 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 Prisma 模型已包含 Phase 2 的 72 个新字段；缺少这一步时，Prisma 默认查询会因列不存在失败。
 
+在停写状态下保存迁移前快照。每次导出使用独立的私有目录，成功后才发布 `.sql` 文件。确认导出成功并记录输出路径，再执行迁移。
+
+```bash
+(
+  set -eu
+  umask 077
+  mkdir -p ./backups
+  phase2_backup_dir=$(mktemp -d ./backups/phase2.XXXXXXXX)
+  phase2_snapshot="$phase2_backup_dir/shopping_store.sql"
+  trap 'rm -f "$phase2_snapshot.part"' EXIT
+  mysqldump --protocol=SOCKET -u root -p --single-transaction --set-gtid-purged=OFF \
+    --routines --triggers shopping_store > "$phase2_snapshot.part" &&
+  mv "$phase2_snapshot.part" "$phase2_snapshot" &&
+  printf '%s\n' "$phase2_snapshot"
+)
+```
+
+迁移先检查 18 张目标基表及其必需列。预检查报错时，确认目标表结构后再重试。
+
 ```bash
 mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
   < prisma/sql/phase2-time-audit.sql &&

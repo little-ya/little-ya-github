@@ -8,12 +8,13 @@
 --       当前脚本已改为 update_at = update_at 自赋值，本文件只修复已执行的那次。
 --
 -- 执行步骤（root）：
---   1) 预处理备份，去掉同实例导入会失败的 GTID_PURGED：
---      grep -v "GTID_PURGED" backups/shopping_store_backup_before_phase2.sql \
---        > /tmp/phase2_backup_clean.sql
+--   1) 选首轮迁移前留存的快照，把 phase2_snapshot 设为实际路径：
+--      phase2_snapshot='backups/phase2.XXXXXXXX/shopping_store.sql'
+--      旧路径下的迁移前备份也可使用。若旧导出含 GTID_PURGED，先在私有副本中
+--      移除对应的 SET 语句，再将 phase2_snapshot 指向该副本。
 --   2) 建临时库并导入：
---      mysql -u root -p -e "CREATE DATABASE shopping_store_pre_phase2 CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
---      mysql -u root -p shopping_store_pre_phase2 < /tmp/phase2_backup_clean.sql
+--      mysql -u root -p -e "CREATE DATABASE shopping_store_pre_phase2 CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci" &&
+--      mysql -u root -p shopping_store_pre_phase2 < "$phase2_snapshot"
 --   3) 执行本文件：
 --      mysql -u root -p shopping_store < prisma/sql/phase2-restore-update-at.sql
 --   4) 确认验证结果为 0 后清理：
