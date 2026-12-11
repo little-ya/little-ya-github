@@ -14,7 +14,7 @@
 | 审计字段 `created_by` / `updated_by` / `deleted_by` | ✅ 已完成（列） | 列已建；由应用层从登录上下文写入，历史数据保持 NULL |
 | `is_del` → `deleted_at` 触发器 | ✅ 已完成 | 18 张表共 36 个触发器，过渡行为已实测 |
 | 历史 822 行 `deleted_at` 回填 | ✅ 已完成 | 822 行全部回填，无遗漏、无多余 |
-| 首轮回填刷新的 `update_at` 恢复 | ⏳ 待执行 | 822 行被刷成迁移时间，用 `phase2-restore-update-at.sql` 从备份恢复 |
+| 首轮回填刷新的 `update_at` 恢复 | ✅ 已完成 | 822 行恢复到备份原值（572 行有原值、250 行恢复为 NULL），0 行残留迁移时间 |
 | 执行后 Prisma 同步 | ✅ 已完成 | `pnpm prisma:pull` 已拉取 72 个新字段，模型已同步 |
 
 ## 执行记录
@@ -22,7 +22,7 @@
 | 日期 | 内容 | 脚本 | 验证 |
 |---|---|---|---|
 | 2026-12-10 | 18 表加列 + ON UPDATE + 36 触发器 + 822 行回填 | `prisma/sql/phase2-time-audit.sql` | 72 列 / 18 个 ON UPDATE / 回填 0 遗漏 0 多余；触发器行为事务内实测；Prisma 同步后 build/lint/单测/e2e 通过 |
-| 2026-12-10 | 恢复首轮回填刷新的 822 行 `update_at` | `prisma/sql/phase2-restore-update-at.sql` | ⏳ 待执行（需 root 把执行前备份导入临时库） |
+| 2026-12-10 | 恢复首轮回填刷新的 822 行 `update_at` | `prisma/sql/phase2-restore-update-at.sql` | 各表 `diff_rows` 全 0；复核 0 行仍为迁移时间，`update_at` 范围恢复到 2023-10 至 2025-01 |
 
 ## 1. 标准字段
 
@@ -128,7 +128,7 @@ WHERE is_del = 1 AND deleted_at IS NULL;
 - 旧 Express 后端不需要改代码，继续只写 `is_del`，由触发器补 `deleted_at`。
 - 旧代码未显式写 `update_at` 的更新（如购物车删除），从此由数据库自动补。
 - 新增列对现有查询透明；旧代码若使用 `SELECT *`，多出的列不影响按列名映射。
-- 除 `deleted_at` 回填外，不修改任何业务数据；回填用 `update_at = update_at` 抑制自动刷新。2026-12-10 首轮执行版本漏了这句，822 行 `update_at` 被刷成迁移时间；[phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 从执行前备份恢复，执行状态见下方执行记录。
+- 除 `deleted_at` 回填外，不修改任何业务数据；回填用 `update_at = update_at` 抑制自动刷新。2026-12-10 首轮执行版本漏了这句，822 行 `update_at` 被刷成迁移时间，已用 [phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 从执行前备份恢复，复核 0 行残留。
 
 ## 6. 回滚
 
