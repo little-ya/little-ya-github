@@ -14,6 +14,7 @@
 | 审计字段 `created_by` / `updated_by` / `deleted_by` | ✅ 已完成（列） | 列已建；由应用层从登录上下文写入，历史数据保持 NULL |
 | `is_del` → `deleted_at` 触发器 | ✅ 已完成 | 18 张表共 36 个触发器，过渡行为已实测 |
 | 历史 822 行 `deleted_at` 回填 | ✅ 已完成 | 822 行全部回填，无遗漏、无多余 |
+| 首轮回填刷新的 `update_at` 恢复 | ⏳ 待执行 | 822 行被刷成迁移时间，用 `phase2-restore-update-at.sql` 从备份恢复 |
 | 执行后 Prisma 同步 | ✅ 已完成 | `pnpm prisma:pull` 已拉取 72 个新字段，模型已同步 |
 
 ## 执行记录
@@ -21,6 +22,7 @@
 | 日期 | 内容 | 脚本 | 验证 |
 |---|---|---|---|
 | 2026-12-10 | 18 表加列 + ON UPDATE + 36 触发器 + 822 行回填 | `prisma/sql/phase2-time-audit.sql` | 72 列 / 18 个 ON UPDATE / 回填 0 遗漏 0 多余；触发器行为事务内实测；Prisma 同步后 build/lint/单测/e2e 通过 |
+| 2026-12-10 | 恢复首轮回填刷新的 822 行 `update_at` | `prisma/sql/phase2-restore-update-at.sql` | ⏳ 待执行（需 root 把执行前备份导入临时库） |
 
 ## 1. 标准字段
 
@@ -71,34 +73,19 @@ ALTER TABLE forget_admin_password
 旧后端只写 `is_del`，用触发器保证删除时间不丢。以下以 `product_info` 为例，其余 17 张表替换表名即可（共 36 个触发器）：
 
 ```sql
-DELIMITER //
-
 CREATE TRIGGER trg_product_info_deleted_bi
-BEFORE INSERT ON product_info
-FOR EACH ROW
-BEGIN
-  IF NEW.is_del = 1 THEN
-    SET NEW.deleted_at = COALESCE(NEW.deleted_at, NOW());
-  ELSE
-    SET NEW.deleted_at = NULL;
-    SET NEW.deleted_by = NULL;
-  END IF;
-END//
+BEFORE INSERT ON product_info FOR EACH ROW
+SET NEW.deleted_at = IF(NEW.is_del = 1, COALESCE(NEW.deleted_at, NOW()), NULL),
+    NEW.deleted_by = IF(NEW.is_del = 1, NEW.deleted_by, NULL);
 
 CREATE TRIGGER trg_product_info_deleted_bu
-BEFORE UPDATE ON product_info
-FOR EACH ROW
-BEGIN
-  IF NEW.is_del = 1 AND OLD.is_del = 0 THEN
-    SET NEW.deleted_at = COALESCE(NEW.deleted_at, NOW());
-  ELSEIF NEW.is_del = 0 THEN
-    SET NEW.deleted_at = NULL;
-    SET NEW.deleted_by = NULL;
-  END IF;
-END//
-
-DELIMITER ;
+BEFORE UPDATE ON product_info FOR EACH ROW
+SET NEW.deleted_at = IF(NEW.is_del = 0, NULL,
+                        IF(OLD.is_del = 0, COALESCE(NEW.deleted_at, NOW()), NEW.deleted_at)),
+    NEW.deleted_by = IF(NEW.is_del = 0, NULL, NEW.deleted_by);
 ```
+
+单语句 `SET` 多列赋值不需要 `DELIMITER`，CLI 和图形客户端都能直接执行；实际脚本 [phase2-time-audit.sql](../../prisma/sql/phase2-time-audit.sql) 就是这组写法的 18 份复制。
 
 规则：
 
@@ -114,11 +101,14 @@ DELIMITER ;
 
 ```sql
 UPDATE <table>
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 ```
 
-`forget_admin_password` 没有 `update_at`，如果对 18 张表统一跑上面的语句会报列不存在；该表回填改用 `COALESCE(update_time, create_at, NOW())`，或直接跳过（当前 0 行）。
+`update_at = update_at` 是必要的自赋值：不写这一句，行更新会触发 `ON UPDATE CURRENT_TIMESTAMP`，把 822 行历史最后修改时间刷成迁移时刻。
+
+`forget_admin_password` 没有 `update_at`，如果对 18 张表统一跑上面的语句会报列不存在；该表回填改用 `COALESCE(update_time, create_at, NOW())` 并同样加 `update_time = update_time`，或直接跳过（当前 0 行）。
 
 - 优先取 `update_at`（旧代码删除时多数会写；`forget_admin_password` 用 `update_time`），其次 `create_at`，最后用 `NOW()` 兜底。
 - 审计字段无法从历史数据推断，保持 `NULL`，从新代码上线后开始记录。
@@ -127,9 +117,9 @@ WHERE is_del = 1 AND deleted_at IS NULL;
 ## 5. 落地顺序与兼容性
 
 1. 用 root 或迁移账号执行第 2 节 ALTER（只加列、修改列属性，向后兼容）。
-2. 执行第 4 节回填。
-3. 执行第 3 节触发器。
-4. 验证：`SHOW CREATE TABLE` 确认 `ON UPDATE`；更新一行确认 `update_at` 自动刷新（`forget_admin_password` 验证 `update_time`）；把一行 `is_del` 改为 1 确认 `deleted_at` 写入，再恢复。
+2. 执行第 3 节触发器（先建触发器，再回填，避免两者之间旧代码删除漏写 `deleted_at`）。
+3. 执行第 4 节回填。
+4. 验证：`SHOW CREATE TABLE` 确认 `ON UPDATE`；更新一行确认 `update_at` 自动刷新（`forget_admin_password` 验证 `update_time`）；把一行 `is_del` 改为 1 确认 `deleted_at` 写入，再恢复；确认历史删除行的 `update_at` 未被刷新。
 5. `pnpm prisma:pull && pnpm prisma:generate` 同步 Prisma 模型。
 6. Nest 代码在增删改时写入 `created_by/updated_by/deleted_by`。
 
@@ -138,7 +128,7 @@ WHERE is_del = 1 AND deleted_at IS NULL;
 - 旧 Express 后端不需要改代码，继续只写 `is_del`，由触发器补 `deleted_at`。
 - 旧代码未显式写 `update_at` 的更新（如购物车删除），从此由数据库自动补。
 - 新增列对现有查询透明；旧代码若使用 `SELECT *`，多出的列不影响按列名映射。
-- 除 `deleted_at` 回填外，不修改任何业务数据。
+- 除 `deleted_at` 回填外，不修改任何业务数据；回填用 `update_at = update_at` 抑制自动刷新。2026-12-10 首轮执行版本漏了这句，822 行 `update_at` 被刷成迁移时间；[phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 从执行前备份恢复，执行状态见下方执行记录。
 
 ## 6. 回滚
 

@@ -20,6 +20,9 @@
 --       > shopping_store_backup_before_phase2.sql
 --   - 本脚本假设目标列与触发器尚不存在，只能执行一次；重复执行会报 Duplicate 错误
 --   - 触发器为单语句写法，不需要 DELIMITER，CLI 和图形客户端都能直接执行
+--   - 回填语句带 update_at = update_at 自赋值，避免 ON UPDATE 把历史最后修改时间刷成迁移时间
+--     （2026-12-10 首轮执行版本漏了自赋值，822 行 update_at 被刷新；
+--     已用 phase2-restore-update-at.sql 从备份恢复）
 --
 -- 执行方式：
 --   mysql -u root -p shopping_store < prisma/sql/phase2-time-audit.sql
@@ -70,6 +73,15 @@ SELECT SUM(is_del = 1) AS rows_to_backfill FROM (
   SELECT is_del FROM user_role_info UNION ALL
   SELECT is_del FROM forget_admin_password
 ) AS all_rows;
+
+-- 任一预检查不满足时中止，避免在部分执行的库上继续加列
+DO (SELECT 1 UNION ALL SELECT 1
+    WHERE (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = 'shopping_store'
+              AND COLUMN_NAME IN ('deleted_at', 'created_by', 'updated_by', 'deleted_by')) <> 0
+       OR (SELECT COUNT(*) FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA = 'shopping_store'
+              AND TRIGGER_NAME LIKE 'trg\_%\_deleted\_b%') <> 0);
 
 -- ---------- 1. 加列 ----------
 ALTER TABLE category_info
@@ -456,77 +468,96 @@ SET NEW.deleted_at = IF(NEW.is_del = 0, NULL,
 
 -- ---------- 3. 回填历史删除时间 ----------
 -- 优先 update_at（旧代码删除时多数会写），其次 create_at，最后 NOW() 兜底
+-- update_at 自赋值抑制 ON UPDATE，回填不改变历史最后修改时间
 UPDATE category_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE comment_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE order_detail_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE order_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE permission_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE photo_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE post_img_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE post_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE product_classfication
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE product_comment
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE product_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE role_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE role_permission_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE shopping_car
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE user_address
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE user_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 UPDATE user_role_info
-SET deleted_at = COALESCE(update_at, create_at, NOW())
+SET deleted_at = COALESCE(update_at, create_at, NOW()),
+    update_at = update_at
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 -- forget_admin_password 用 update_time
 UPDATE forget_admin_password
-SET deleted_at = COALESCE(update_time, create_at, NOW())
+SET deleted_at = COALESCE(update_time, create_at, NOW()),
+    update_time = update_time
 WHERE is_del = 1 AND deleted_at IS NULL;
 
 -- ---------- 4. 验证 ----------

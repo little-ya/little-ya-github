@@ -6,7 +6,7 @@
 
 **18** 张表，**3671** 条记录，字符集 `utf8mb4` / 排序规则 `utf8mb4_general_ci`
 
-全部 18 张表的 `update_at`（`forget_admin_password` 为 `update_time`）已启用 `ON UPDATE CURRENT_TIMESTAMP`；每张表均含 `deleted_at` / `created_by` / `updated_by` / `deleted_by`（2026-12-10 phase2）。
+全部 18 张表的 `update_at`（`forget_admin_password` 为 `update_time`）已启用 `ON UPDATE CURRENT_TIMESTAMP`；每张表均含 `deleted_at` / `created_by` / `updated_by` / `deleted_by`，并各有 `trg_<table>_deleted_bi` / `trg_<table>_deleted_bu` 两个触发器把 `is_del` 同步到 `deleted_at`（2026-12-10 phase2）。
 
 ## 总览
 
@@ -473,8 +473,7 @@ erDiagram
 
 - 缺少业务唯一约束（分类名、权限标识可能重复）
 - 帖子点赞用长文本存列表，是最明显的一处反范式
-- 没有 `update_at` 自动更新（依赖应用层写入，容易漏）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 1 节
-- 缺少审计字段（谁改的）和逻辑删除时间（`deleted_at`）→ 见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) 第 2–4 节
+- 时间字段自动更新、审计字段与 `deleted_at` 已于 2026-12-10 phase2 补齐，见 [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md)
 
 ## 相关设计文档
 
@@ -482,7 +481,7 @@ erDiagram
 
 | 日期 | 文档 | 状态 |
 |---|---|---|
-| 2026-12-10 | [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) | ⏳ 待实施 |
+| 2026-12-10 | [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) | ✅ 已完成 |
 | 2026-12-10 | [外键缺失](db-design/2026-12-10-foreign-keys.md) | 🚧 部分完成 |
 | 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
 

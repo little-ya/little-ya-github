@@ -57,6 +57,8 @@
 
 脚本：[../../prisma/sql/phase2-time-audit.sql](../../prisma/sql/phase2-time-audit.sql)；校验：[../../prisma/sql/phase2-verify.sql](../../prisma/sql/phase2-verify.sql)
 
+> 首轮回填曾把 822 行 `update_at` 刷成迁移时间（已改为 `update_at = update_at` 自赋值）；历史值的恢复脚本 [phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 待执行，见设计文档执行记录。
+
 ## 待完成概览
 
 - ⏳ 商品库存 `stock` 与下单原子扣减。

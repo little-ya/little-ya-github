@@ -40,7 +40,7 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 ### 3. 应用 Phase 1 并校验结构
 
-从第 1 步的旧备份恢复后，执行 [Phase 1 脚本](../prisma/sql/phase1-safe.sql)。使用 `root` 或具备所需表、索引、外键和触发器权限的迁移账号。脚本先检查历史状态值、孤儿 `admin_id` 和已存在的 Phase 1 对象，有异常时退出。恢复**已经应用完整 Phase 1** 的备份时，跳过迁移命令，执行下面的结构校验和第 4 步。来源不明或部分应用的库按「中断处理」排查。
+从第 1 步的旧备份恢复后，执行 [Phase 1 脚本](../prisma/sql/phase1-safe.sql)。使用 `root` 或具备所需表、索引、外键和触发器权限的迁移账号。脚本先检查历史状态值、孤儿 `admin_id` 和已存在的 Phase 1 对象，有异常时退出。恢复**已经应用完整 Phase 1** 的备份时，跳过迁移命令，执行下面的结构校验，再执行第 4 步。来源不明或部分应用的库按「中断处理」排查。
 
 ```bash
 mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
@@ -51,7 +51,22 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 校验成功时应显示 5 个新增列、4 个索引、1 个外键、1 个 `BEFORE INSERT` 触发器，以及 0 条异常订单。另核对数据量与所用备份一致。原始旧备份应有 18 张表、44 个商品、220 个用户、72 个订单。
 
-### 4. 验证触发器和应用访问
+### 4. 应用 Phase 2 并校验
+
+Prisma 模型已包含 Phase 2 的 72 个新字段；缺少这一步时，Prisma 默认查询会因列不存在失败。
+
+```bash
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase2-time-audit.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase2-verify.sql
+```
+
+校验脚本必须用 `root` 或具备 `TRIGGER` 权限的迁移账号：应用账号读不到 `information_schema.TRIGGERS`，会把 36 个触发器误报为 0。成功时应显示 72 个新增列、18 个 `ON UPDATE` 列、36 个触发器，三层回填与审计检查均为 0。
+
+从已应用 Phase 2 的备份恢复时跳过迁移命令，只执行 `phase2-verify.sql`。备份会带入触发器的 `DEFINER`，目标实例需要存在该账号；否则由管理员用迁移账号在该实例重建 36 个触发器。
+
+### 5. 验证触发器和应用访问
 
 已迁移的备份会带入触发器的 `DEFINER`。导入前核对该账号在目标实例存在，并对 `order_info` 持有 `TRIGGER`、`SELECT` 和 `UPDATE` 权限。若需要更换定义者，由管理员在私有备份副本中调整该触发器的定义，再从空库完整导入。若导入已经完成但触发器无法执行，保持停写，由目标实例长期保留的账号按迁移脚本第 5.2 步重建触发器。
 
@@ -71,8 +86,10 @@ MySQL 每条结构变更单独提交。脚本中止后保持停写，保留报�
 - 如果预检查因状态值或孤儿记录中止，先确认数据应如何修正。全部 Phase 1 对象仍不存在时，可重跑整份脚本。
 - 如果已有部分对象，修正报错后只续跑未完成的语句。`order_no` 列可空且触发器缺失时，从建触发器开始。触发器已经存在时，核对定义后可重跑第 5.3 步回填，它只更新空订单号。确认触发器和回填均已完成，再加非空约束与唯一索引。
 - 如果需要撤销，优先把已保存的迁移前备份恢复到独立空库再验证。原地回滚只执行文件末尾对实际存在对象的逆操作。删除订单号和履约时间列也会删除其中的数据；已有新业务写入时先保护这些数据。回滚后的旧结构应搭配迁移前的 Prisma schema。
+- Phase 2 中途失败时保持停写：脚本每条 DDL 自动提交，重跑会卡在已存在的列。先用 `SHOW CREATE TABLE` 确认每张表已有什么，再按备份恢复到独立库重来，或从第一张缺列的表继续执行并跳过已有对象。`phase2-verify.sql` 会指出结构或回填缺哪一块。
+- Phase 2 回填只写 `deleted_at`，并用 `update_at = update_at` 抑制 `ON UPDATE`；确认历史删除行的 `update_at` 未被刷新后再恢复写入。
 
-续跑后重新执行第 3 步的结构校验与第 4 步的应用验证。
+续跑后重新执行第 3、4 步的结构校验与第 5 步的应用验证。
 
 ## MySQL 5.7 导出文件的兼容性
 
