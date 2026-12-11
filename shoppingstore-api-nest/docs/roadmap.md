@@ -14,17 +14,22 @@
 ## 第 1 周：TypeScript + 数据库改造
 
 - [ ] 用 TypeScript 写 3 个练习：接口、泛型、装饰器
-- [ ] 读懂 `docs/database-schema.md` 里的 18 张表
-- [ ] 给 `product_info.product_name`、`order_info.user_id` 等热点列设计索引
+- [x] 读懂 `docs/database-schema.md` 里的 18 张表
+- [x] 按查询场景补索引：`permission_info.parent_id`、`order_info.order_status_code`、`order_info.order_no` 唯一索引（phase1，见 `docs/db-design/`）
+- [ ] 给 `product_info.product_name` 等模糊搜索列设计索引
 - [ ] 用 `EXPLAIN` 对比加索引前后的执行计划
 - [ ] 造 10 万行数据，跑一次慢查询，记录耗时
-- [ ] 修原项目 3 个问题：连接池、CORS 配置、密码哈希
+- [x] 连接池（Prisma 驱动适配器）与 CORS 配置
+- [ ] 密码哈希：随认证模块迁移改用 bcrypt（第 2 周）
+- [x] phase1：`permission_info` 索引、`forget_admin_password` 外键、订单号、状态码生成列、`pay_at/ship_at/return_at`
+- [x] phase2：18 表 `deleted_at` / 审计字段、时间字段自动更新（`forget_admin_password` 为 `update_time`）、36 个触发器、822 行回填（见 `docs/db-design/2026-12-10-time-soft-delete-audit.md`）
 
 ## 第 2 周：NestJS 骨架 + 认证
 
-- [ ] `pnpm dlx @nestjs/cli new` 初始化项目（strict 模式）
-- [ ] 配置 `ConfigModule`，把数据库和 JWT 密钥放进 `.env`
-- [ ] 接入 Prisma，`prisma db pull` 反向生成模型
+- [x] 初始化 Nest 项目（strict 模式）
+- [x] `ConfigModule` 管理环境变量（数据库连接已接入）
+- [x] 接入 Prisma，`prisma db pull` 反向生成模型
+- [ ] JWT 密钥放进 `.env`（随认证模块）
 - [ ] 迁移登录/注册：DTO 校验、bcrypt 哈希、JWT 签发
 - [ ] 实现 JWT Guard + 角色 Guard（对应原 `permissionCheck`）
 - [ ] 加 `@nestjs/swagger`，生成登录接口文档
@@ -64,14 +69,18 @@
 
 ## 已知技术债（来自旧库分析）
 
-- [ ] `product_info` 没有库存字段
-- [ ] `order_info` 没有对外订单号
-- [ ] `order_status` 用 varchar 存数字
-- [ ] `order_detail_info.product_count` 用 varchar 存数量
+- [ ] `product_info` 没有库存字段（随订单模块，第 4 周）
+- [x] `order_info` 没有对外订单号（phase1：`order_no` + 唯一索引 + 触发器）
+- [x] `order_status` 用 varchar 存数字：第一阶段只读生成列 `order_status_code` + 索引（phase1）
+- [ ] `order_status` 第二阶段：改 `TINYINT` 并删生成列（等前端切到新接口）
+- [ ] `order_detail_info.product_count` 用 varchar 存数量（随订单模块）
 - [ ] `post_info.praise/hate` 用 longtext 存用户列表
-- [ ] `permission_info.parent_id` 无外键无索引
-- [ ] 全库缺业务唯一约束（权限标识、角色名、分类名）
-- [ ] 连接池缺失、密钥硬编码、密码 md5（仅存在于旧项目，新项目不再重复）
+- [x] `permission_info.parent_id` 无索引（phase1 已建 `idx_permission_parent`；自引用外键暂缓）
+- [ ] 全库缺业务唯一约束（权限标识、角色名、分类名；暂缓，方案见 db-design README）
+- [ ] 全部 `datetime` 无时区语义，统一 UTC（历史数据转换需单独决策）
+- [x] 连接池缺失（新项目：Prisma 驱动适配器）
+- [ ] JWT 等密钥硬编码（新项目认证模块接入时放 `.env`）
+- [ ] 密码 md5（新项目认证模块改用 bcrypt）
 
 ## 验收标准
 
