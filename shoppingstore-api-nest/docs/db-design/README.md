@@ -51,13 +51,13 @@
 |---|---|
 | 18 张表 `deleted_at` / `created_by` / `updated_by` / `deleted_by` | 共 72 列，全部存在 |
 | `update_at` 自动更新（`forget_admin_password` 为 `update_time`） | 18 个列均带 `ON UPDATE CURRENT_TIMESTAMP`，实测刷新 |
-| 36 个 `is_del` → `deleted_at` 触发器 | 事务内实测插入/删除/恢复/再次更新语义正确 |
+| 36 个 `is_del` → `deleted_at` 触发器 | root 校验 36 个；事务内实测插入/删除/恢复/再次更新语义正确 |
 | 822 行历史 `deleted_at` 回填 | 0 行遗漏、0 行多余 |
 | Prisma 模型同步 | `db pull` 后 build / lint / 单测 / e2e 全部通过 |
 
 脚本：[../../prisma/sql/phase2-time-audit.sql](../../prisma/sql/phase2-time-audit.sql)；校验：[../../prisma/sql/phase2-verify.sql](../../prisma/sql/phase2-verify.sql)
 
-> 首轮回填曾把 822 行 `update_at` 刷成迁移时间（已改为 `update_at = update_at` 自赋值）；历史值的恢复脚本 [phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 待执行，见设计文档执行记录。
+> 首轮回填曾把 822 行 `update_at` 刷成迁移时间（已改为 `update_at = update_at` 自赋值）；历史值已通过 [phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 从执行前备份恢复，复核 0 行残留。
 
 ## 待完成概览
 

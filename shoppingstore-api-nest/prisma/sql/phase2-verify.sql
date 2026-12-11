@@ -29,7 +29,16 @@ WHERE TABLE_SCHEMA = DATABASE()
 SELECT COUNT(*) INTO @deleted_triggers
 FROM information_schema.TRIGGERS
 WHERE TRIGGER_SCHEMA = DATABASE()
-  AND (TRIGGER_NAME LIKE 'trg\_%\_deleted\_bi' OR TRIGGER_NAME LIKE 'trg\_%\_deleted\_bu');
+  AND EVENT_OBJECT_TABLE IN (
+    'category_info', 'comment_info', 'order_detail_info', 'order_info', 'permission_info',
+    'photo_info', 'post_img_info', 'post_info', 'product_classfication', 'product_comment',
+    'product_info', 'role_info', 'role_permission_info', 'shopping_car', 'user_address',
+    'user_info', 'user_role_info', 'forget_admin_password'
+  )
+  AND TRIGGER_NAME IN (
+    CONCAT('trg_', EVENT_OBJECT_TABLE, '_deleted_bi'),
+    CONCAT('trg_', EVENT_OBJECT_TABLE, '_deleted_bu')
+  );
 
 -- 4. 回填遗漏 deleted_at 的行数，预期 0
 SELECT SUM(is_del = 1 AND deleted_at IS NULL) INTO @missing_deleted_at FROM (
