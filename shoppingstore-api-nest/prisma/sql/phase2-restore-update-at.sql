@@ -27,128 +27,128 @@ SET NAMES utf8mb4;
 -- 显式赋值 update_at，不会触发 ON UPDATE，恢复到备份中的历史值
 UPDATE category_info t JOIN shopping_store_pre_phase2.category_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE comment_info t JOIN shopping_store_pre_phase2.comment_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE order_detail_info t JOIN shopping_store_pre_phase2.order_detail_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE order_info t JOIN shopping_store_pre_phase2.order_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE permission_info t JOIN shopping_store_pre_phase2.permission_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE photo_info t JOIN shopping_store_pre_phase2.photo_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE post_img_info t JOIN shopping_store_pre_phase2.post_img_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE post_info t JOIN shopping_store_pre_phase2.post_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE product_classfication t JOIN shopping_store_pre_phase2.product_classfication b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE product_comment t JOIN shopping_store_pre_phase2.product_comment b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE product_info t JOIN shopping_store_pre_phase2.product_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE role_info t JOIN shopping_store_pre_phase2.role_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE role_permission_info t JOIN shopping_store_pre_phase2.role_permission_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE shopping_car t JOIN shopping_store_pre_phase2.shopping_car b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE user_address t JOIN shopping_store_pre_phase2.user_address b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE user_info t JOIN shopping_store_pre_phase2.user_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE user_role_info t JOIN shopping_store_pre_phase2.user_role_info b ON b.id = t.id
 SET t.update_at = b.update_at
-WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at);
 
 UPDATE forget_admin_password t JOIN shopping_store_pre_phase2.forget_admin_password b ON b.id = t.id
 SET t.update_time = b.update_time
-WHERE t.is_del = 1 AND NOT (t.update_time <=> b.update_time);
+WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_time <=> b.update_time);
 
 -- ---------- 验证（预期全部为 0） ----------
 SELECT 'category_info' AS table_name, COUNT(*) AS diff_rows
   FROM category_info t JOIN shopping_store_pre_phase2.category_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'comment_info' AS table_name, COUNT(*) AS diff_rows
   FROM comment_info t JOIN shopping_store_pre_phase2.comment_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'order_detail_info' AS table_name, COUNT(*) AS diff_rows
   FROM order_detail_info t JOIN shopping_store_pre_phase2.order_detail_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'order_info' AS table_name, COUNT(*) AS diff_rows
   FROM order_info t JOIN shopping_store_pre_phase2.order_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'permission_info' AS table_name, COUNT(*) AS diff_rows
   FROM permission_info t JOIN shopping_store_pre_phase2.permission_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'photo_info' AS table_name, COUNT(*) AS diff_rows
   FROM photo_info t JOIN shopping_store_pre_phase2.photo_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'post_img_info' AS table_name, COUNT(*) AS diff_rows
   FROM post_img_info t JOIN shopping_store_pre_phase2.post_img_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'post_info' AS table_name, COUNT(*) AS diff_rows
   FROM post_info t JOIN shopping_store_pre_phase2.post_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'product_classfication' AS table_name, COUNT(*) AS diff_rows
   FROM product_classfication t JOIN shopping_store_pre_phase2.product_classfication b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'product_comment' AS table_name, COUNT(*) AS diff_rows
   FROM product_comment t JOIN shopping_store_pre_phase2.product_comment b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'product_info' AS table_name, COUNT(*) AS diff_rows
   FROM product_info t JOIN shopping_store_pre_phase2.product_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'role_info' AS table_name, COUNT(*) AS diff_rows
   FROM role_info t JOIN shopping_store_pre_phase2.role_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'role_permission_info' AS table_name, COUNT(*) AS diff_rows
   FROM role_permission_info t JOIN shopping_store_pre_phase2.role_permission_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'shopping_car' AS table_name, COUNT(*) AS diff_rows
   FROM shopping_car t JOIN shopping_store_pre_phase2.shopping_car b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'user_address' AS table_name, COUNT(*) AS diff_rows
   FROM user_address t JOIN shopping_store_pre_phase2.user_address b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'user_info' AS table_name, COUNT(*) AS diff_rows
   FROM user_info t JOIN shopping_store_pre_phase2.user_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'user_role_info' AS table_name, COUNT(*) AS diff_rows
   FROM user_role_info t JOIN shopping_store_pre_phase2.user_role_info b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_at <=> b.update_at)
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_at <=> b.update_at)
 UNION ALL SELECT 'forget_admin_password', COUNT(*)
   FROM forget_admin_password t JOIN shopping_store_pre_phase2.forget_admin_password b ON b.id = t.id
-  WHERE t.is_del = 1 AND NOT (t.update_time <=> b.update_time);
+  WHERE t.is_del = 1 AND b.is_del = 1 AND NOT (t.update_time <=> b.update_time);

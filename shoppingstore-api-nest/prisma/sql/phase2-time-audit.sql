@@ -17,7 +17,7 @@
 --   - 停止旧后端与应用写入，执行完再恢复（避免加列到建触发器之间漏写 deleted_at）
 --   - 先备份：
 --     mysqldump -u root -p --single-transaction --routines --triggers shopping_store \
---       > shopping_store_backup_before_phase2.sql
+--       > backups/shopping_store_backup_before_phase2.sql
 --   - 本脚本假设目标列与触发器尚不存在，只能执行一次；重复执行会报 Duplicate 错误
 --   - 触发器为单语句写法，不需要 DELIMITER，CLI 和图形客户端都能直接执行
 --   - 回填语句带 update_at = update_at 自赋值，避免 ON UPDATE 把历史最后修改时间刷成迁移时间
@@ -31,7 +31,7 @@
 USE shopping_store;
 SET NAMES utf8mb4;
 
--- ---------- 执行前检查（预期 0 / 18 / 0） ----------
+-- ---------- 执行前检查（预期 0 / 0 / 0） ----------
 -- 已存在的第二批列数，预期 0
 SELECT COUNT(*) AS phase2_column_exists
 FROM information_schema.COLUMNS
@@ -79,6 +79,11 @@ DO (SELECT 1 UNION ALL SELECT 1
     WHERE (SELECT COUNT(*) FROM information_schema.COLUMNS
             WHERE TABLE_SCHEMA = 'shopping_store'
               AND COLUMN_NAME IN ('deleted_at', 'created_by', 'updated_by', 'deleted_by')) <> 0
+       OR (SELECT COUNT(*) FROM information_schema.TABLES AS t
+            WHERE t.TABLE_SCHEMA = 'shopping_store'
+              AND (SELECT COUNT(*) FROM information_schema.COLUMNS AS c
+                    WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+                      AND c.COLUMN_NAME IN ('is_del', 'create_at')) <> 2) <> 0
        OR (SELECT COUNT(*) FROM information_schema.TRIGGERS
             WHERE TRIGGER_SCHEMA = 'shopping_store'
               AND TRIGGER_NAME LIKE 'trg\_%\_deleted\_b%') <> 0);
