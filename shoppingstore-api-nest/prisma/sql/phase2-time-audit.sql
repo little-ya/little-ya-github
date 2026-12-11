@@ -15,8 +15,9 @@
 -- 执行前：
 --   - 用 root 或具备 DDL / TRIGGER 权限的迁移账号；nest_app 只有 DML 权限
 --   - 停止旧后端与应用写入，执行完再恢复（避免加列到建触发器之间漏写 deleted_at）
---   - 先备份：
---     mysqldump -u root -p --single-transaction --routines --triggers shopping_store \
+--   - 先备份（写入仓库已忽略的 backups/）：
+--     mkdir -p backups && mysqldump -u root -p --single-transaction --set-gtid-purged=OFF \
+--       --routines --triggers shopping_store \
 --       > backups/shopping_store_backup_before_phase2.sql
 --   - 本脚本假设目标列与触发器尚不存在，只能执行一次；重复执行会报 Duplicate 错误
 --   - 触发器为单语句写法，不需要 DELIMITER，CLI 和图形客户端都能直接执行
