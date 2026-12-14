@@ -1,7 +1,11 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
-export function configureApp(app: INestApplication): void {
+export interface AppSetupResult {
+  swaggerEnabled: boolean;
+}
+
+export function configureApp(app: INestApplication): AppSetupResult {
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -10,7 +14,8 @@ export function configureApp(app: INestApplication): void {
     }),
   );
 
-  if (process.env.NODE_ENV !== 'production') {
+  const swaggerEnabled = process.env.NODE_ENV !== 'production';
+  if (swaggerEnabled) {
     const swaggerConfig = new DocumentBuilder()
       .setTitle('ShoppingStore API')
       .setDescription('电商后端 API（NestJS 重写版）')
@@ -21,4 +26,6 @@ export function configureApp(app: INestApplication): void {
     const document = SwaggerModule.createDocument(app, swaggerConfig);
     SwaggerModule.setup('docs', app, document);
   }
+
+  return { swaggerEnabled };
 }

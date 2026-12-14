@@ -118,6 +118,63 @@ describe('AuthService', () => {
       ).rejects.toThrow(ConflictException);
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     });
+
+    it('uses explicit transaction timeout > lock wait and preserves primary error if RELEASE_LOCK fails', async () => {
+      const dbError = new Error('primary db failure');
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      prisma.user_info.create.mockRejectedValue(dbError);
+      prisma.$queryRaw
+        .mockResolvedValueOnce([{ locked: 1 }])
+        .mockRejectedValueOnce(new Error('closed tx'));
+
+      await expect(
+        service.register({ account: 'alice', password: 'a'.repeat(10) }),
+      ).rejects.toBe(dbError);
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        timeout: 10_000,
+      });
+    });
+
+    it('throws ConflictException when GET_LOCK times out without calling RELEASE_LOCK', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ locked: 0 }]);
+
+      await expect(
+        service.register({ account: 'alice', password: 'a'.repeat(10) }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.user_info.create).not.toHaveBeenCalled();
+    });
+
+    it('serializes concurrent registrations for the same account so only one succeeds', async () => {
+      let stored: Record<string, unknown> | null = null;
+      prisma.user_info.findFirst.mockImplementation(async () => stored);
+      prisma.user_info.create.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => {
+          stored = { id: 300, ...data };
+          return stored;
+        },
+      );
+
+      const results = await Promise.allSettled([
+        service.register({
+          account: 'concurrent_user',
+          password: 'a'.repeat(10),
+        }),
+        service.register({
+          account: 'concurrent_user',
+          password: 'b'.repeat(10),
+        }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+      expect(prisma.user_info.create).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('login', () => {

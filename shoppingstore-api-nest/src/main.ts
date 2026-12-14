@@ -9,7 +9,7 @@ async function bootstrap() {
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
-  configureApp(app);
+  const { swaggerEnabled } = configureApp(app);
 
   // 允许前端联调
   app.enableCors();
@@ -19,7 +19,9 @@ async function bootstrap() {
   const port = Number(config.get('PORT') ?? 3000);
   await app.listen(port);
   logger.log(`API 已启动: http://localhost:${port}`);
-  logger.log(`Swagger 文档: http://localhost:${port}/docs`);
+  if (swaggerEnabled) {
+    logger.log(`Swagger 文档: http://localhost:${port}/docs`);
+  }
 }
 
 await bootstrap();
