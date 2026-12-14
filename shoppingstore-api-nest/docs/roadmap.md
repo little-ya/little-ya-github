@@ -20,7 +20,7 @@
 - [ ] 用 `EXPLAIN` 对比加索引前后的执行计划
 - [ ] 造 10 万行数据，跑一次慢查询，记录耗时
 - [x] 连接池（Prisma 驱动适配器）与 CORS 配置
-- [ ] 密码哈希：随认证模块迁移改用 bcrypt（第 2 周）
+- [x] 密码哈希：随认证模块迁移改用 bcrypt（第 2 周，新注册写 bcrypt，旧账号登录惰性升级）
 - [x] phase1：`permission_info` 索引、`forget_admin_password` 外键、订单号、状态码生成列、`pay_at/ship_at/return_at`
 - [x] phase2：18 表 `deleted_at` / 审计字段、时间字段自动更新（`forget_admin_password` 为 `update_time`）、36 个触发器、822 行回填（见 `docs/db-design/2026-12-10-time-soft-delete-audit.md`）
 
@@ -29,10 +29,10 @@
 - [x] 初始化 Nest 项目（strict 模式）
 - [x] `ConfigModule` 管理环境变量（数据库连接已接入）
 - [x] 接入 Prisma，`prisma db pull` 反向生成模型
-- [ ] JWT 密钥放进 `.env`（随认证模块）
-- [ ] 迁移登录/注册：DTO 校验、bcrypt 哈希、JWT 签发
-- [ ] 实现 JWT Guard + 角色 Guard（对应原 `permissionCheck`）
-- [ ] 加 `@nestjs/swagger`，生成登录接口文档
+- [x] JWT 密钥放进 `.env`（随认证模块）
+- [x] 迁移登录/注册：DTO 校验、bcrypt 哈希、JWT 签发
+- [x] 实现 JWT Guard + 角色 Guard（对应原 `permissionCheck`）
+- [x] 加 `@nestjs/swagger`，生成登录接口文档
 
 ## 第 3 周：商品模块
 
@@ -79,8 +79,8 @@
 - [ ] 全库缺业务唯一约束（权限标识、角色名、分类名；暂缓，方案见 db-design README）
 - [ ] 全部 `datetime` 无时区语义，统一 UTC（历史数据转换需单独决策）
 - [x] 连接池缺失（新项目：Prisma 驱动适配器）
-- [ ] JWT 等密钥硬编码（新项目认证模块接入时放 `.env`）
-- [ ] 密码 md5（新项目认证模块改用 bcrypt）
+- [x] JWT 等密钥硬编码（新项目认证模块已改从 `.env` 读取并校验长度 ≥ 32）
+- [x] 密码 md5（新项目认证模块改用 bcrypt，兼容历史加盐 MD5 惰性升级；待全员升级后移除 `LEGACY_MD5_SALT` 兼容分支）
 
 ## 验收标准
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
 import { PasswordService } from './password.service.js';
 
 describe('PasswordService', () => {
@@ -30,6 +31,26 @@ describe('PasswordService', () => {
 
     const bad = await service.verify('wrong', legacyMd5);
     expect(bad).toEqual({ valid: false, needsUpgrade: false });
+  });
+
+  it('verifies legacy salted MD5 hash using LEGACY_MD5_SALT from config', async () => {
+    const testSalt = 'sample-legacy-salt!';
+    const saltedService = new PasswordService(
+      new ConfigService({ LEGACY_MD5_SALT: testSalt }),
+    );
+    const saltedMd5 = createHash('md5')
+      .update(`123456${testSalt}`)
+      .digest('hex');
+    const unsaltedMd5 = createHash('md5').update('123456').digest('hex');
+
+    expect(await saltedService.verify('123456', saltedMd5)).toEqual({
+      valid: true,
+      needsUpgrade: true,
+    });
+    expect(await saltedService.verify('123456', unsaltedMd5)).toEqual({
+      valid: false,
+      needsUpgrade: false,
+    });
   });
 
   it('rejects malformed or empty stored password hashes', async () => {

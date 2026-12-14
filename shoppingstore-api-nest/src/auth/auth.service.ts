@@ -96,6 +96,7 @@ export class AuthService {
     const account = dto.account.trim();
     const user = await this.prisma.user_info.findFirst({
       where: { account, is_del: false },
+      orderBy: { id: 'asc' },
     });
     if (!user) {
       throw new UnauthorizedException('账号或密码错误');

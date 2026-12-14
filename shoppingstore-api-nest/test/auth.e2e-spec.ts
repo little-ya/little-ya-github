@@ -44,8 +44,11 @@ describe('Auth & RBAC (e2e)', () => {
   beforeEach(async () => {
     vi.stubEnv('JWT_SECRET', 'e2e-test-jwt-secret-at-least-32-characters');
     vi.stubEnv('JWT_EXPIRES_IN', '1h');
+    vi.stubEnv('LEGACY_MD5_SALT', 'e2e-legacy-salt');
 
-    const legacyMd5 = createHash('md5').update('123456').digest('hex');
+    const legacyMd5 = createHash('md5')
+      .update('123456e2e-legacy-salt')
+      .digest('hex');
     users = [
       {
         id: 1,

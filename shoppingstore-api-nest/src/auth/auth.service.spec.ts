@@ -153,6 +153,10 @@ describe('AuthService', () => {
 
       const res = await service.login({ account: 'zhang', password: '123456' });
 
+      expect(prisma.user_info.findFirst).toHaveBeenCalledWith({
+        where: { account: 'zhang', is_del: false },
+        orderBy: { id: 'asc' },
+      });
       expect(res.accessToken).toEqual(expect.any(String));
       expect(res.user).toEqual({
         id: 1,

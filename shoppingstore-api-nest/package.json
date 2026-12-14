@@ -17,7 +17,7 @@
     "start:debug": "pnpm prisma:generate && nest start --debug --watch",
     "start:prod": "node dist/main",
     "lint": "oxlint --type-aware src/ test/",
-    "prisma:generate": "prisma generate --config ./prisma-generate.config.ts",
+    "prisma:generate": "prisma generate --no-hints --config ./prisma-generate.config.ts",
     "prisma:pull": "prisma db pull",
     "prisma:studio": "prisma studio",
     "test": "vitest run",

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
 
 const BCRYPT_ROUNDS = 10;
@@ -13,6 +14,12 @@ export interface PasswordVerifyResult {
 
 @Injectable()
 export class PasswordService {
+  private readonly legacyMd5Salt: string;
+
+  constructor(@Optional() config?: ConfigService) {
+    this.legacyMd5Salt = config?.get<string>('LEGACY_MD5_SALT') ?? '';
+  }
+
   async hash(plain: string): Promise<string> {
     return bcrypt.hash(plain, BCRYPT_ROUNDS);
   }
@@ -28,7 +35,9 @@ export class PasswordService {
     }
 
     if (MD5_HEX_RE.test(stored)) {
-      const candidate = createHash('md5').update(plain).digest('hex');
+      const candidate = createHash('md5')
+        .update(`${plain}${this.legacyMd5Salt}`)
+        .digest('hex');
       const valid = timingSafeEqual(
         Buffer.from(candidate, 'utf8'),
         Buffer.from(stored.toLowerCase(), 'utf8'),
