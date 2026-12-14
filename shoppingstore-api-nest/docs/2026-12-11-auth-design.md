@@ -185,7 +185,7 @@ shoppingstore-api-nest/src/
 
 ## 7. 风险、取舍与回滚
 
-- **并发注册保护**：因 `user_info.account` 暂未建数据库唯一索引，注册采用「先算 bcrypt 哈希 → 事务内 MySQL `GET_LOCK` 按账号哈希串行判重写入 → 捕获 Prisma `P2002` 兜底 409」消除竞态窗口；后续补唯一约束时统一加 `UNIQUE` 索引。
+- **并发注册保护**：因 `user_info.account` 暂未建数据库唯一索引，注册采用「先算 bcrypt 哈希 → 进程内按账号串行 + 最大 4 并发锁槽位限流 → 独立锁会话持有 MySQL `GET_LOCK`（3s 锁等待 / 10s 事务超时）→ 自动提交连接完成判重与 `INSERT` 后再受保护地 `RELEASE_LOCK` → 捕获 Prisma `P2002` 兜底 409」，避免 MVCC 未提交窗口与连接池耗尽；后续补唯一约束时统一加 `UNIQUE` 索引。
 - **每次权限校验查库**：`PermissionsGuard` 走轻量查询 `getUserRolesAndPermissionKeys`（仅查 `role_name` 和 `permission_key`，不构建菜单树），保证权限变更即时生效；当前权限表仅 45 行、角色表 8 行，开销极低，第 5 周引入 Redis 后可按需加缓存。
 - **惰性升级触发 `update_at`**：历史账号首次登录升级密码会更新该行 `update_at`，符合密码列变更语义；待所有历史账号完成升级后可移除 `LEGACY_MD5_SALT` 兼容分支。
 - **应用回滚**：代码层为新增 `auth` 模块，未破坏既有路由或前端文件，可直接回退 commit；数据库层回滚见第 3 节。

@@ -175,6 +175,66 @@ describe('AuthService', () => {
       );
       expect(prisma.user_info.create).toHaveBeenCalledTimes(1);
     });
+
+    it('caps concurrent lock transactions at 4 across overlapping distinct-account registrations', async () => {
+      vi.spyOn(passwordService, 'hash').mockResolvedValue('$2b$10$mockedhash');
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const gates: Array<() => void> = [];
+
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      prisma.user_info.create.mockImplementation(
+        async ({ data }: { data: { account: string } }) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise<void>((resolve) => {
+            gates.push(resolve);
+          });
+          inFlight -= 1;
+          return {
+            id: Math.floor(Math.random() * 1000) + 100,
+            account: data.account,
+            nick_name: data.account,
+            avatar: '',
+            telephone: '',
+            email: '',
+          };
+        },
+      );
+
+      // 先并发发起 6 个不同账号注册（前 4 个占满槽位，后 2 个进入等待队列）
+      const batch = Array.from({ length: 6 }, (_, i) =>
+        service.register({ account: `user_${i}`, password: 'a'.repeat(10) }),
+      );
+
+      // 等待前 4 个进入 create
+      while (gates.length < 4) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      expect(peakInFlight).toBe(4);
+
+      // 在释放第 1 个槽位的同一轮微任务里插入 2 个新账号，验证不会插队突破上限 4
+      gates.shift()!();
+      batch.push(
+        service.register({ account: 'user_6', password: 'a'.repeat(10) }),
+        service.register({ account: 'user_7', password: 'a'.repeat(10) }),
+      );
+
+      // 逐一放行剩余请求直至全部完成
+      const drain = setInterval(() => {
+        const release = gates.shift();
+        if (release) release();
+      }, 1);
+
+      try {
+        const results = await Promise.all(batch);
+        expect(results).toHaveLength(8);
+      } finally {
+        clearInterval(drain);
+      }
+
+      expect(peakInFlight).toBe(4);
+    });
   });
 
   describe('login', () => {

@@ -416,18 +416,19 @@ export class AuthService {
       this.activeLockHolders += 1;
       return;
     }
+    // 槽位由 releaseLockSlot 直接交接给队首等待者，避免微任务间隙被插队
     await new Promise<void>((resolve) => {
       this.lockWaitQueue.push(resolve);
     });
-    this.activeLockHolders += 1;
   }
 
   private releaseLockSlot(): void {
-    this.activeLockHolders -= 1;
     const nextWaiter = this.lockWaitQueue.shift();
     if (nextWaiter) {
       nextWaiter();
+      return;
     }
+    this.activeLockHolders -= 1;
   }
 
   private async signToken(userId: number, account: string): Promise<string> {
