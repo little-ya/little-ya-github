@@ -6,6 +6,8 @@ import { AuthService } from './auth.service.js';
 import { PasswordService } from './password.service.js';
 
 interface MockPrisma {
+  $transaction: ReturnType<typeof vi.fn>;
+  $queryRaw: ReturnType<typeof vi.fn>;
   user_info: {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
@@ -17,7 +19,9 @@ interface MockPrisma {
 }
 
 function createMockPrisma(): MockPrisma {
-  return {
+  const mock: MockPrisma = {
+    $transaction: vi.fn(),
+    $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
     user_info: {
       findFirst: vi.fn(),
       create: vi.fn(),
@@ -27,6 +31,10 @@ function createMockPrisma(): MockPrisma {
       findMany: vi.fn().mockResolvedValue([]),
     },
   };
+  mock.$transaction.mockImplementation(
+    async <T>(cb: (tx: MockPrisma) => Promise<T>): Promise<T> => cb(mock),
+  );
+  return mock;
 }
 
 describe('AuthService', () => {
@@ -90,13 +98,25 @@ describe('AuthService', () => {
       expect('password' in res.user).toBe(false);
     });
 
-    it('throws ConflictException when active account already exists', async () => {
+    it('throws ConflictException when active account already exists and releases advisory lock', async () => {
       prisma.user_info.findFirst.mockResolvedValue({ id: 1, account: 'alice' });
 
       await expect(
         service.register({ account: 'alice', password: 'a'.repeat(10) }),
       ).rejects.toThrow(ConflictException);
       expect(prisma.user_info.create).not.toHaveBeenCalled();
+      // GET_LOCK + RELEASE_LOCK both called even on ConflictException
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+
+    it('maps Prisma P2002 unique constraint violation to ConflictException', async () => {
+      prisma.user_info.findFirst.mockResolvedValue(null);
+      prisma.user_info.create.mockRejectedValue({ code: 'P2002' });
+
+      await expect(
+        service.register({ account: 'alice', password: 'a'.repeat(10) }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -247,6 +267,55 @@ describe('AuthService', () => {
   });
 
   describe('getProfile', () => {
+    it('returns sanitized user without password along with roles, permissionKeys and tree', async () => {
+      prisma.user_info.findFirst.mockResolvedValue({
+        id: 8,
+        account: 'zhang',
+        nick_name: '管理员',
+        avatar: '/admin.png',
+        telephone: '13800000000',
+        email: 'admin@example.com',
+      });
+      prisma.user_role_info.findMany.mockResolvedValue([
+        {
+          role_info: {
+            role_name: '超级管理员',
+            role_permission_info: [
+              {
+                permission_info: {
+                  id: 1,
+                  permission_name: '系统管理',
+                  permission_type: 0,
+                  permission_key: 'system',
+                  icon: 'setting',
+                  route_path: '/system',
+                  component_path: null,
+                  parent_id: 0,
+                  sort: 1,
+                  is_del: false,
+                },
+              },
+            ],
+          },
+        },
+      ]);
+
+      const profile = await service.getProfile(8);
+
+      expect(profile.user).toEqual({
+        id: 8,
+        account: 'zhang',
+        nick_name: '管理员',
+        avatar: '/admin.png',
+        telephone: '13800000000',
+        email: 'admin@example.com',
+      });
+      expect('password' in profile.user).toBe(false);
+      expect(profile.roles).toEqual(['超级管理员']);
+      expect(profile.permissionKeys).toEqual(['system']);
+      expect(profile.permissionTree).toHaveLength(1);
+    });
+
     it('throws UnauthorizedException when user does not exist or is soft-deleted', async () => {
       prisma.user_info.findFirst.mockResolvedValue(null);
       await expect(service.getProfile(999)).rejects.toThrow(

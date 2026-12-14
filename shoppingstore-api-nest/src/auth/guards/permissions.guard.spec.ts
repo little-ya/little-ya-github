@@ -21,13 +21,13 @@ function createContext(user?: {
 
 describe('PermissionsGuard', () => {
   let reflector: Reflector;
-  let authService: { getUserAccess: ReturnType<typeof vi.fn> };
+  let authService: { getUserRolesAndPermissionKeys: ReturnType<typeof vi.fn> };
   let guard: PermissionsGuard;
 
   beforeEach(() => {
     reflector = new Reflector();
     authService = {
-      getUserAccess: vi.fn(),
+      getUserRolesAndPermissionKeys: vi.fn(),
     };
     guard = new PermissionsGuard(
       reflector,
@@ -42,7 +42,7 @@ describe('PermissionsGuard', () => {
 
     const allowed = await guard.canActivate(createContext());
     expect(allowed).toBe(true);
-    expect(authService.getUserAccess).not.toHaveBeenCalled();
+    expect(authService.getUserRolesAndPermissionKeys).not.toHaveBeenCalled();
   });
 
   it('allows authenticated routes without @Permissions or @Roles metadata', async () => {
@@ -52,27 +52,25 @@ describe('PermissionsGuard', () => {
       createContext({ userId: 1, account: 'zhang' }),
     );
     expect(allowed).toBe(true);
-    expect(authService.getUserAccess).not.toHaveBeenCalled();
+    expect(authService.getUserRolesAndPermissionKeys).not.toHaveBeenCalled();
   });
 
   it('enforces @Roles with OR semantics and denies missing roles with 403', async () => {
     vi.spyOn(reflector, 'getAllAndOverride').mockImplementation((key) =>
       key === ROLES_KEY ? ['超级管理员', '运营'] : undefined,
     );
-    authService.getUserAccess.mockResolvedValue({
+    authService.getUserRolesAndPermissionKeys.mockResolvedValue({
       roles: ['运营'],
       permissionKeys: [],
-      permissionTree: [],
     });
 
     await expect(
       guard.canActivate(createContext({ userId: 1, account: 'op' })),
     ).resolves.toBe(true);
 
-    authService.getUserAccess.mockResolvedValue({
+    authService.getUserRolesAndPermissionKeys.mockResolvedValue({
       roles: ['普通用户'],
       permissionKeys: [],
-      permissionTree: [],
     });
 
     await expect(
@@ -84,20 +82,18 @@ describe('PermissionsGuard', () => {
     vi.spyOn(reflector, 'getAllAndOverride').mockImplementation((key) =>
       key === PERMISSIONS_KEY ? ['product:read', 'product:write'] : undefined,
     );
-    authService.getUserAccess.mockResolvedValue({
+    authService.getUserRolesAndPermissionKeys.mockResolvedValue({
       roles: [],
       permissionKeys: ['product:read', 'product:write', 'order:read'],
-      permissionTree: [],
     });
 
     await expect(
       guard.canActivate(createContext({ userId: 1, account: 'admin' })),
     ).resolves.toBe(true);
 
-    authService.getUserAccess.mockResolvedValue({
+    authService.getUserRolesAndPermissionKeys.mockResolvedValue({
       roles: [],
       permissionKeys: ['product:read'],
-      permissionTree: [],
     });
 
     await expect(

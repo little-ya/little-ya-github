@@ -5,12 +5,11 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
-
-const trimString = ({ value }: { value: unknown }): unknown =>
-  typeof value === 'string' ? value.trim() : value;
+import { trimString } from './transforms.js';
 
 export class RegisterDto {
   @ApiProperty({
@@ -30,11 +29,12 @@ export class RegisterDto {
     example: 'Secret123',
     minLength: 6,
     maxLength: 64,
-    description: '登录密码',
+    description: '登录密码（不能全为空白字符）',
   })
   @IsString()
   @MinLength(6)
   @MaxLength(64)
+  @Matches(/\S/, { message: '密码不能全为空白字符' })
   password!: string;
 
   @ApiPropertyOptional({
@@ -73,10 +73,14 @@ export class RegisterDto {
   @ApiPropertyOptional({
     example: '/uploads/avatar.png',
     maxLength: 255,
-    description: '头像地址',
+    description: '头像地址（相对路径或 http/https 链接）',
   })
   @IsOptional()
+  @Transform(trimString)
   @IsString()
   @MaxLength(255)
+  @Matches(/^($|\/|https?:\/\/)/, {
+    message: '头像地址必须为相对路径或 http/https 链接',
+  })
   avatar?: string;
 }

@@ -52,7 +52,9 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException('无访问权限');
     }
 
-    const access = await this.authService.getUserAccess(user.userId);
+    const access = await this.authService.getUserRolesAndPermissionKeys(
+      user.userId,
+    );
 
     if (hasRoleRequirement) {
       const roleSet = new Set(access.roles);

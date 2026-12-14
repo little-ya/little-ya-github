@@ -399,7 +399,7 @@ erDiagram
 |---|---|---|---|---|
 | `id` | int(11) | 否 |  | 自增 |
 | `account` | varchar(255) | 否 |  |  |
-| `password` | varchar(36) | 否 |  |  |
+| `password` | varchar(255) | 否 |  | 密码哈希（bcrypt，兼容历史 MD5 惰性升级） |
 | `nick_name` | varchar(255) | 否 |  |  |
 | `avatar` | varchar(255) | 否 |  |  |
 | `telephone` | varchar(255) | 否 |  |  |

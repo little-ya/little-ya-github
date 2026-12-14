@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   ConflictException,
   Injectable,
@@ -31,6 +32,11 @@ export interface UserAccess {
   permissionTree: PermissionTreeNode[];
 }
 
+export interface UserRolesAndPermissionKeys {
+  roles: string[];
+  permissionKeys: string[];
+}
+
 interface UserRecord {
   id: number;
   account: string;
@@ -41,7 +47,18 @@ interface UserRecord {
   email: string;
 }
 
-function toSafeUser(user: UserRecord): SafeUserDto {
+const SAFE_USER_SELECT = {
+  id: true,
+  account: true,
+  nick_name: true,
+  avatar: true,
+  telephone: true,
+  email: true,
+} as const;
+
+const REGISTER_LOCK_TIMEOUT_SECONDS = 5;
+
+function toSafeUser(user: Omit<UserRecord, 'password'>): SafeUserDto {
   return {
     id: user.id,
     account: user.account,
@@ -50,6 +67,23 @@ function toSafeUser(user: UserRecord): SafeUserDto {
     telephone: user.telephone,
     email: user.email,
   };
+}
+
+function buildRegisterLockKey(account: string): string {
+  const digest = createHash('sha256')
+    .update(account)
+    .digest('hex')
+    .slice(0, 32);
+  return `auth:reg:${digest}`;
+}
+
+function isPrismaUniqueError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
 }
 
 @Injectable()
@@ -64,26 +98,53 @@ export class AuthService {
 
   async register(dto: RegisterDto): Promise<RegisterResponseDto> {
     const account = dto.account.trim();
-    const existing = await this.prisma.user_info.findFirst({
-      where: { account, is_del: false },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new ConflictException('账号已存在');
-    }
-
+    // 先完成耗时 bcrypt 计算，避免在数据库锁/事务内持有连接
     const passwordHash = await this.passwordService.hash(dto.password);
-    const created = await this.prisma.user_info.create({
-      data: {
-        account,
-        password: passwordHash,
-        nick_name: dto.nick_name?.trim() || account,
-        avatar: dto.avatar ?? '',
-        telephone: dto.telephone?.trim() ?? '',
-        email: dto.email?.trim() ?? '',
-        create_at: new Date(),
-      },
-    });
+    const lockKey = buildRegisterLockKey(account);
+
+    let created: SafeUserDto;
+    try {
+      created = await this.prisma.$transaction(async (tx) => {
+        const lockRows = await tx.$queryRaw<
+          Array<{ locked: number | bigint | null }>
+        >`
+          SELECT GET_LOCK(${lockKey}, ${REGISTER_LOCK_TIMEOUT_SECONDS}) AS locked
+        `;
+        if (Number(lockRows[0]?.locked) !== 1) {
+          throw new ConflictException('账号注册请求处理中，请稍后重试');
+        }
+
+        try {
+          const existing = await tx.user_info.findFirst({
+            where: { account, is_del: false },
+            select: { id: true },
+          });
+          if (existing) {
+            throw new ConflictException('账号已存在');
+          }
+
+          return await tx.user_info.create({
+            data: {
+              account,
+              password: passwordHash,
+              nick_name: dto.nick_name?.trim() || account,
+              avatar: dto.avatar?.trim() ?? '',
+              telephone: dto.telephone?.trim() ?? '',
+              email: dto.email?.trim() ?? '',
+              create_at: new Date(),
+            },
+            select: SAFE_USER_SELECT,
+          });
+        } finally {
+          await tx.$queryRaw`SELECT RELEASE_LOCK(${lockKey})`;
+        }
+      });
+    } catch (error) {
+      if (isPrismaUniqueError(error)) {
+        throw new ConflictException('账号已存在');
+      }
+      throw error;
+    }
 
     const accessToken = await this.signToken(created.id, created.account);
     return {
@@ -140,6 +201,7 @@ export class AuthService {
   async getProfile(userId: number): Promise<ProfileResponseDto> {
     const user = await this.prisma.user_info.findFirst({
       where: { id: userId, is_del: false },
+      select: SAFE_USER_SELECT,
     });
     if (!user) {
       throw new UnauthorizedException('用户不存在或已被禁用');
@@ -161,6 +223,60 @@ export class AuthService {
       return null;
     }
     return { userId: user.id, account: user.account };
+  }
+
+  async getUserRolesAndPermissionKeys(
+    userId: number,
+  ): Promise<UserRolesAndPermissionKeys> {
+    const roleLinks = await this.prisma.user_role_info.findMany({
+      where: {
+        user_id: userId,
+        is_del: false,
+        role_info: { is_del: false },
+      },
+      select: {
+        role_info: {
+          select: {
+            role_name: true,
+            role_permission_info: {
+              where: {
+                is_del: false,
+                permission_info: { is_del: false },
+              },
+              select: {
+                permission_info: {
+                  select: {
+                    permission_key: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const roleSet = new Set<string>();
+    const permissionKeySet = new Set<string>();
+
+    for (const link of roleLinks) {
+      const role = link.role_info;
+      if (!role) continue;
+      if (role.role_name) {
+        roleSet.add(role.role_name);
+      }
+      for (const rp of role.role_permission_info) {
+        const key = rp.permission_info?.permission_key;
+        if (key) {
+          permissionKeySet.add(key);
+        }
+      }
+    }
+
+    return {
+      roles: [...roleSet],
+      permissionKeys: [...permissionKeySet],
+    };
   }
 
   async getUserAccess(userId: number): Promise<UserAccess> {

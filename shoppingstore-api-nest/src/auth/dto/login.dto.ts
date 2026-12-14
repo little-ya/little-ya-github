@@ -1,19 +1,19 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsString } from 'class-validator';
-
-const trimString = ({ value }: { value: unknown }): unknown =>
-  typeof value === 'string' ? value.trim() : value;
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { trimString } from './transforms.js';
 
 export class LoginDto {
-  @ApiProperty({ example: 'zhang', description: '登录账号' })
+  @ApiProperty({ example: 'zhang', maxLength: 255, description: '登录账号' })
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   account!: string;
 
-  @ApiProperty({ example: '123456', description: '登录密码' })
+  @ApiProperty({ example: '123456', maxLength: 128, description: '登录密码' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(128)
   password!: string;
 }

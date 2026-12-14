@@ -107,6 +107,8 @@ describe('Auth & RBAC (e2e)', () => {
     ]);
 
     const mockPrisma = {
+      $transaction: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
       user_info: {
         findFirst: vi.fn(
           async ({
@@ -157,6 +159,10 @@ describe('Auth & RBAC (e2e)', () => {
         }),
       },
     };
+    mockPrisma.$transaction.mockImplementation(
+      async <T>(cb: (tx: typeof mockPrisma) => Promise<T>): Promise<T> =>
+        cb(mockPrisma),
+    );
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -176,10 +182,29 @@ describe('Auth & RBAC (e2e)', () => {
     vi.unstubAllEnvs();
   });
 
-  it('rejects invalid register payloads and unknown fields with 400', async () => {
+  it('rejects invalid register payloads, whitespace password, unsafe avatar, and oversized login with 400', async () => {
     await request(app.getHttpServer())
       .post('/auth/register')
       .send({ account: 'ab', password: '123', extraField: 'nope' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ account: 'validuser', password: '      ' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({
+        account: 'validuser',
+        password: 'p'.repeat(10),
+        avatar: 'javascript:alert(1)',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ account: 'a'.repeat(300), password: '123456' })
       .expect(400);
   });
 
@@ -257,7 +282,9 @@ describe('Auth & RBAC (e2e)', () => {
       .expect(200);
 
     expect(meRes.body.user.account).toBe('zhang');
+    expect(meRes.body.user.password).toBeUndefined();
     expect(meRes.body.roles).toEqual(['超级管理员']);
+    expect(meRes.body.permissionKeys).toEqual(['product', 'product:create']);
     expect(meRes.body.permissionTree).toHaveLength(1);
 
     // 软删除用户后，旧 JWT 应立即被拒绝

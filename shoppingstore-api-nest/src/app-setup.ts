@@ -10,13 +10,15 @@ export function configureApp(app: INestApplication): void {
     }),
   );
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('ShoppingStore API')
-    .setDescription('电商后端 API（NestJS 重写版）')
-    .setVersion('0.1.0')
-    .addBearerAuth()
-    .build();
+  if (process.env.NODE_ENV !== 'production') {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('ShoppingStore API')
+      .setDescription('电商后端 API（NestJS 重写版）')
+      .setVersion('0.1.0')
+      .addBearerAuth()
+      .build();
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('docs', app, document);
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('docs', app, document);
+  }
 }
