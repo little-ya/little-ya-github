@@ -85,7 +85,20 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 从已应用 Phase 2 的备份恢复时跳过迁移命令，只执行 `phase2-verify.sql`。备份会带入触发器的 `DEFINER`，目标实例需要存在该账号；否则由管理员用迁移账号在该实例重建 36 个触发器。
 
-### 5. 验证触发器和应用访问
+### 5. 应用 Phase 3（认证密码列扩容）并校验
+
+Prisma 模型中 `user_info.password` 为 `VARCHAR(255)`，用于容纳 60 字符 bcrypt 哈希；缺少这一步会导致注册或历史账号登录惰性升级写入失败。
+
+```bash
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase3-auth-password.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase3-auth-password-verify.sql
+```
+
+校验成功时应显示 `password_col_ok = 1`、`total_users > 0`、`empty_passwords = 0`。
+
+### 6. 验证触发器和应用访问
 
 已迁移的备份会带入触发器的 `DEFINER`。导入前核对该账号在目标实例存在，并对 `order_info` 持有 `TRIGGER`、`SELECT` 和 `UPDATE` 权限。若需要更换定义者，由管理员在私有备份副本中调整该触发器的定义，再从空库完整导入。若导入已经完成但触发器无法执行，保持停写，由目标实例长期保留的账号按迁移脚本第 5.2 步重建触发器。
 
@@ -108,7 +121,7 @@ MySQL 每条结构变更单独提交。脚本中止后保持停写，保留报�
 - Phase 2 中途失败时保持停写：脚本每条 DDL 自动提交，重跑会卡在已存在的列。先用 `SHOW CREATE TABLE` 确认每张表已有什么，再按备份恢复到独立库重来，或从第一张缺列的表继续执行并跳过已有对象。`phase2-verify.sql` 会指出结构或回填缺哪一块。
 - Phase 2 回填只写 `deleted_at`，并用 `update_at = update_at` 抑制 `ON UPDATE`；确认历史删除行的 `update_at` 未被刷新后再恢复写入。
 
-续跑后重新执行第 3、4 步的结构校验与第 5 步的应用验证。
+续跑后重新执行第 3、4、5 步的结构校验与第 6 步的应用验证。
 
 ## MySQL 5.7 导出文件的兼容性
 

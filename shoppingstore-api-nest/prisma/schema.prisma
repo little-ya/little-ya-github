@@ -332,7 +332,7 @@ model user_address {
 model user_info {
   id                    Int                     @id @default(autoincrement())
   account               String                  @db.VarChar(255)
-  password              String                  @db.VarChar(36)
+  password              String                  @db.VarChar(255)
   nick_name             String                  @db.VarChar(255)
   avatar                String                  @db.VarChar(255)
   telephone             String                  @db.VarChar(255)

@@ -9,6 +9,8 @@ describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeEach(async () => {
+    vi.stubEnv('JWT_SECRET', 'test-jwt-secret-must-be-at-least-32-chars');
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -29,5 +31,6 @@ describe('AppController (e2e)', () => {
 
   afterEach(async () => {
     await app?.close();
+    vi.unstubAllEnvs();
   });
 });

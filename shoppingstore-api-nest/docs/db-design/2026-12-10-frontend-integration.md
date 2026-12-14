@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-10
+> 最后更新：2026-12-11
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -85,9 +85,19 @@
 
 ### 2.3 鉴权
 
-- 现在：请求头 `authorization` 取自 store。
-- 目标：JWT + RBAC Guard，token 过期/无权限的响应码与提示要重新约定。
-- 前端要改：请求头格式、401/403 处理、权限树与按钮权限的数据来源（后端 `permissionList` 结构变化时 PC 的路由生成也要跟着改）。
+- 现在：
+  - 请求头 `authorization` 直接传裸 token（取自 store）。
+  - PC 登录走 `GET /userInfo/checkLogin`（query 参数传密码），APP 登录走 `POST /userInfo/userCheckLogin`。
+  - PC 登录响应依赖 `result.data.permissionList` 构建动态路由。
+- 目标（2026-12-11 认证模块已实现）：
+  - 统一使用 `Authorization: Bearer <accessToken>` 请求头。
+  - 登录统一为 `POST /auth/login`（返回 `200` 及 `{ accessToken, user, roles, permissionKeys, permissionTree }`）；新增注册 `POST /auth/register`（`201`）与刷新当前用户信息/权限树 `GET /auth/me`（`200`）。
+  - 鉴权失败统一 HTTP `401 Unauthorized`（未登录、令牌无效/过期或账号已软删）；无角色/权限统一 HTTP `403 Forbidden`。
+  - 权限树字段名为 `permissionTree`（按 `sort`、`id` 排序，节点保留 `permission_key`、`route_path`、`component_path`、`children`），另提供扁平 `permissionKeys` 便于 `v-permission-check` 直接判断。
+- 前端要改：
+  - PC/APP 登录请求改调 `POST /auth/login`，axios 拦截器改为附带 `Authorization: Bearer <token>`；
+  - PC 动态路由与菜单读取 `permissionTree`（按钮指令可直接使用 `permissionKeys`）；
+  - 401 跳转登录页、403 跳转无权限页（APP 补齐 401 跳登录处理）。
 
 ## 3. 持续补充规则
 
