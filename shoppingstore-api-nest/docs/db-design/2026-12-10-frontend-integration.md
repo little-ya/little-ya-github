@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-11
+> 最后更新：2026-12-14
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -24,7 +24,8 @@
 | 点赞改为关联表 | `post_reaction` 替代 `praise/hate` | 点赞/点踩接口与计数 | ⏳ 待联调 |
 | 对外订单号 | `order_no` 替代自增 id | 详情、查询、展示、跳转 | ⏳ 待联调 |
 | 权限树改由后端构建 | `permission_info.parent_id` 改 NULL | 前端若自己拼树要删掉 | ⏳ 待联调 |
-| 统一响应格式 | 新 Nest Interceptor | 拦截器判定逻辑相反 | ⏳ 待联调 |
+| 统一响应格式 | 新 Nest Interceptor（第 3 周已实现） | 拦截器判定逻辑相反（`code === 0` 为成功） | ⏳ 待联调 |
+| 商品与分类接口重写 | `product` 模块 + Phase 4 分类树 | REST 路径、分页结构、`classification_id` 拼写与上传接口 | ⏳ 待联调 |
 | 接口路径与端口变化 | Nest 3002、无 `/api` 前缀差异 | axios baseURL 与接口路径 | ⏳ 待联调 |
 | 鉴权头与 token | JWT + Guard | `authorization` 头、过期处理 | ⏳ 待联调 |
 
@@ -74,8 +75,10 @@
 ### 2.1 统一响应格式
 
 - 现在：业务成功时 `resp.data.code !== 0`，拦截器 resolve 整个 `resp.data`；`code === 0` 视为业务错误。
-- 目标：新 Nest 用 Interceptor 统一 `{ code, data, message }`。
-- 前端要改：PC/APP 的 axios 拦截器判定逻辑是反的，必须重写；错误分支行为（PC 弹 ElMessage、401/403 跳转；APP 只 resolve `error.message`）要一起定义清楚。
+- 目标（2026-12-14 第 3 周已实现）：
+  - 全局 `TransformResponseInterceptor` 将所有标准 JSON 成功响应统一包裹为 `{ code: 0, data, message: 'ok' }`（控制器返回 `undefined` 时 `data` 为 `null`；支持 `@SkipTransform()` 透传）。
+  - 错误响应当前沿用 NestJS 标准 HTTP 状态码（`400`/`401`/`403`/`404`/`409`/`413`/`500`）与异常 JSON；第 5 周引入全局异常过滤器后统一异常体格式。
+- 前端要改：PC/APP 的 axios 响应拦截器判定逻辑必须反转（改为 `resp.data.code === 0` 成功并取 `resp.data.data`，HTTP 非 2xx 走错误分支）；PC 弹 ElMessage 与 401/403 跳转、APP 错误分支行为同步理顺。
 
 ### 2.2 接口路径与端口
 
@@ -98,6 +101,28 @@
   - PC/APP 登录请求改调 `POST /auth/login`，axios 拦截器改为附带 `Authorization: Bearer <token>`；
   - PC 动态路由与菜单读取 `permissionTree`（按钮指令可直接使用 `permissionKeys`）；
   - 401 跳转登录页、403 跳转无权限页（APP 补齐 401 跳登录处理）。
+
+### 2.4 商品、分类树与图片上传
+
+- 现在：
+  - 商品接口分散在 `/productInfo/getListByPage`、`/productInfo/getAllListForPage`、`/productInfo/getListByPageForCategory`、`/productInfo/queryByKeyword`、`/productInfo/findProductById/:id`、`/productInfo/addProductAndImage`、`/productInfo/updateProductInfo/:id`、`/productInfo/deleteById/:id`；分类接口在 `/productClassfication/*`。
+  - 分页参数为 `pageIndex`，返回 `{ listData, totalCount, pageCount }`；图片字段名为 `photoList`；分类外键字段拼写为 `classfication_id`，且商品分类为一级扁平结构。
+- 目标（2026-12-14 商品模块已实现）：
+  - 分类接口统一为 REST：
+    - `GET /classifications/tree`（`@Public()`，完整多级分类树，含 `parent_id`、`sort`、`children`）
+    - `GET /classifications`（`@Public()`，分页与模糊查询）、`GET /classifications/:id`（`@Public()`）
+    - `POST /classifications`（`productClassfication:add`）、`PATCH /classifications/:id`（`productClassfication:update`）、`DELETE /classifications/:id`（`productClassfication:deleteById`，存在子分类或商品返回 `409`）
+  - 商品与图片接口统一为 REST：
+    - `GET /products`（`@Public()`，合并全部列表/分类/关键词/价格区间/排序筛选，支持 `classification_id` 自动包含子分类）
+    - `GET /products/:id`（`@Public()`，历史商品引用已软删分类时 `classification` 返回 `null`）
+    - `POST /products`（`productInfo:add`）、`PATCH /products/:id`（`productInfo:update`）、`DELETE /products/:id`（`productInfo:deleteById`，级联软删图片）
+    - `POST /products/:id/photos`（`productInfo:update`，`multipart/form-data` 字段名 `files`，最多 9 张，返回 `ProductPhotoDto[]`，静态访问前缀 `/uploads/...`）
+    - `DELETE /products/:id/photos/:photoId`（`productInfo:update`，软删单张图片）
+  - 统一分页参数改为 `page` / `pageSize`，响应 `data` 为 `{ items, total, page, pageSize, totalPages }`；商品字段使用 `classification_id`、`classification`、`photos`。
+- 前端要改：
+  - PC/APP 列表分页参数与返回值字段切换为 `page`/`pageSize` 与 `items`/`total`/`totalPages`；
+  - 商品表单与详情读取 `classification_id` / `classification` / `photos`，分类选择器可升级消费 `/classifications/tree`（如 `el-cascader` / `el-tree-select`）；
+  - PC 商品编辑页拆分为先保存商品主体（`POST /products` 或 `PATCH /products/:id`），再调用 `POST /products/:id/photos`（字段 `files`）上传图片。
 
 ## 3. 持续补充规则
 

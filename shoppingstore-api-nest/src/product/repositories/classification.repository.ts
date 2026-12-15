@@ -1,0 +1,160 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import type { Prisma } from '../../generated/prisma/client.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
+
+export interface ClassificationRecord {
+  id: number;
+  product_type: string;
+  parent_id: number | null;
+  sort: number;
+  create_at: Date;
+  update_at: Date | null;
+}
+
+export interface ClassificationPageFilter {
+  product_type?: string;
+  parent_id?: number | null;
+  filterByParent: boolean;
+  page: number;
+  pageSize: number;
+}
+
+const CLASSIFICATION_SELECT = {
+  id: true,
+  product_type: true,
+  parent_id: true,
+  sort: true,
+  create_at: true,
+  update_at: true,
+} as const;
+
+@Injectable()
+export class ClassificationRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  findAllActive(): Promise<ClassificationRecord[]> {
+    return this.prisma.product_classfication.findMany({
+      where: { is_del: false },
+      select: CLASSIFICATION_SELECT,
+      orderBy: [{ sort: 'asc' }, { id: 'asc' }],
+    });
+  }
+
+  async findPage(
+    filter: ClassificationPageFilter,
+  ): Promise<{ items: ClassificationRecord[]; total: number }> {
+    const where: Prisma.product_classficationWhereInput = {
+      is_del: false,
+      ...(filter.product_type
+        ? { product_type: { contains: filter.product_type } }
+        : {}),
+      ...(filter.filterByParent ? { parent_id: filter.parent_id ?? null } : {}),
+    };
+
+    const [total, items] = await Promise.all([
+      this.prisma.product_classfication.count({ where }),
+      this.prisma.product_classfication.findMany({
+        where,
+        select: CLASSIFICATION_SELECT,
+        orderBy: [{ sort: 'asc' }, { id: 'asc' }],
+        skip: (filter.page - 1) * filter.pageSize,
+        take: filter.pageSize,
+      }),
+    ]);
+
+    return { items, total };
+  }
+
+  findActiveById(id: number): Promise<ClassificationRecord | null> {
+    return this.prisma.product_classfication.findFirst({
+      where: { id, is_del: false },
+      select: CLASSIFICATION_SELECT,
+    });
+  }
+
+  create(data: {
+    product_type: string;
+    parent_id: number | null;
+    sort: number;
+    created_by: number;
+  }): Promise<ClassificationRecord> {
+    return this.prisma.product_classfication.create({
+      data: {
+        product_type: data.product_type,
+        parent_id: data.parent_id,
+        sort: data.sort,
+        create_at: new Date(),
+        is_del: false,
+        created_by: data.created_by,
+      },
+      select: CLASSIFICATION_SELECT,
+    });
+  }
+
+  updateActive(
+    id: number,
+    data: {
+      product_type?: string;
+      parent_id?: number | null;
+      sort?: number;
+      updated_by: number;
+    },
+  ): Promise<ClassificationRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const result = await tx.product_classfication.updateMany({
+        where: { id, is_del: false },
+        data,
+      });
+      if (result.count === 0) {
+        return null;
+      }
+      return tx.product_classfication.findFirst({
+        where: { id, is_del: false },
+        select: CLASSIFICATION_SELECT,
+      });
+    });
+  }
+
+  softDeleteIfUnused(id: number, deletedBy: number): Promise<void> {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.product_classfication.findFirst({
+        where: { id, is_del: false },
+        select: { id: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('商品分类不存在');
+      }
+
+      const [childCount, productCount] = await Promise.all([
+        tx.product_classfication.count({
+          where: { parent_id: id, is_del: false },
+        }),
+        tx.product_info.count({
+          where: { classfication_id: id, is_del: false },
+        }),
+      ]);
+
+      if (childCount > 0) {
+        throw new ConflictException('该分类下存在未删除的子分类，无法删除');
+      }
+      if (productCount > 0) {
+        throw new ConflictException('该分类下仍有关联商品，无法删除');
+      }
+
+      const deleted = await tx.product_classfication.updateMany({
+        where: { id, is_del: false },
+        data: {
+          is_del: true,
+          deleted_by: deletedBy,
+        },
+      });
+      if (deleted.count === 0) {
+        throw new NotFoundException('商品分类不存在');
+      }
+    });
+  }
+}

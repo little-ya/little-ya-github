@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { Controller, Get, INestApplication } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
-import { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app-setup.js';
 import { Permissions } from '../src/auth/decorators/permissions.decorator.js';
@@ -37,7 +37,7 @@ interface StoredUser {
 }
 
 describe('Auth & RBAC (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
   let users: StoredUser[];
   let roleLinksByUserId: Map<number, unknown[]>;
 
@@ -172,7 +172,7 @@ describe('Auth & RBAC (e2e)', () => {
       .useValue(mockPrisma)
       .compile();
 
-    app = moduleFixture.createNestApplication();
+    app = moduleFixture.createNestApplication<NestExpressApplication>();
     configureApp(app);
     await app.init();
   });
@@ -219,13 +219,15 @@ describe('Auth & RBAC (e2e)', () => {
       })
       .expect(201);
 
-    expect(res.body.accessToken).toEqual(expect.any(String));
-    expect(res.body.user).toMatchObject({
+    expect(res.body.code).toBe(0);
+    expect(res.body.message).toBe('ok');
+    expect(res.body.data.accessToken).toEqual(expect.any(String));
+    expect(res.body.data.user).toMatchObject({
       account: 'alice',
       nick_name: 'alice',
       email: 'alice@example.com',
     });
-    expect(res.body.user.password).toBeUndefined();
+    expect(res.body.data.user.password).toBeUndefined();
 
     await request(app.getHttpServer())
       .post('/auth/register')
@@ -239,13 +241,15 @@ describe('Auth & RBAC (e2e)', () => {
       .send({ account: 'zhang', password: '123456' })
       .expect(200);
 
-    expect(res.body.accessToken).toEqual(expect.any(String));
-    expect(res.body.user.account).toBe('zhang');
-    expect(res.body.user.password).toBeUndefined();
-    expect(res.body.roles).toEqual(['超级管理员']);
-    expect(res.body.permissionKeys).toEqual(['product', 'product:create']);
-    expect(res.body.permissionTree).toHaveLength(1);
-    expect(res.body.permissionTree[0].children).toHaveLength(1);
+    expect(res.body.code).toBe(0);
+    expect(res.body.message).toBe('ok');
+    expect(res.body.data.accessToken).toEqual(expect.any(String));
+    expect(res.body.data.user.account).toBe('zhang');
+    expect(res.body.data.user.password).toBeUndefined();
+    expect(res.body.data.roles).toEqual(['超级管理员']);
+    expect(res.body.data.permissionKeys).toEqual(['product', 'product:create']);
+    expect(res.body.data.permissionTree).toHaveLength(1);
+    expect(res.body.data.permissionTree[0].children).toHaveLength(1);
 
     // 验证密码已自动升级为 bcrypt 哈希，且二次登录仍通过
     expect(users[0].password).toMatch(/^\$2[aby]\$/);
@@ -274,18 +278,23 @@ describe('Auth & RBAC (e2e)', () => {
       .post('/auth/login')
       .send({ account: 'zhang', password: '123456' })
       .expect(200);
-    const token = loginRes.body.accessToken as string;
+    const token = loginRes.body.data.accessToken as string;
 
     const meRes = await request(app.getHttpServer())
       .get('/auth/me')
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
 
-    expect(meRes.body.user.account).toBe('zhang');
-    expect(meRes.body.user.password).toBeUndefined();
-    expect(meRes.body.roles).toEqual(['超级管理员']);
-    expect(meRes.body.permissionKeys).toEqual(['product', 'product:create']);
-    expect(meRes.body.permissionTree).toHaveLength(1);
+    expect(meRes.body.code).toBe(0);
+    expect(meRes.body.message).toBe('ok');
+    expect(meRes.body.data.user.account).toBe('zhang');
+    expect(meRes.body.data.user.password).toBeUndefined();
+    expect(meRes.body.data.roles).toEqual(['超级管理员']);
+    expect(meRes.body.data.permissionKeys).toEqual([
+      'product',
+      'product:create',
+    ]);
+    expect(meRes.body.data.permissionTree).toHaveLength(1);
 
     // 软删除用户后，旧 JWT 应立即被拒绝
     users[0].is_del = true;
@@ -301,24 +310,26 @@ describe('Auth & RBAC (e2e)', () => {
       .post('/auth/login')
       .send({ account: 'zhang', password: '123456' })
       .expect(200);
-    const adminToken = adminLogin.body.accessToken as string;
+    const adminToken = adminLogin.body.data.accessToken as string;
 
     await request(app.getHttpServer())
       .get('/rbac-test/perm-protected')
       .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
+      .expect(200)
+      .expect({ code: 0, data: { ok: true }, message: 'ok' });
 
     await request(app.getHttpServer())
       .get('/rbac-test/role-protected')
       .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
+      .expect(200)
+      .expect({ code: 0, data: { ok: true }, message: 'ok' });
 
     // 新注册普通用户无任何角色/权限
     const userReg = await request(app.getHttpServer())
       .post('/auth/register')
       .send({ account: 'normal_user', password: 'u'.repeat(10) })
       .expect(201);
-    const userToken = userReg.body.accessToken as string;
+    const userToken = userReg.body.data.accessToken as string;
 
     await request(app.getHttpServer())
       .get('/rbac-test/perm-protected')

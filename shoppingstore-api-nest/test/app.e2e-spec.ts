@@ -23,10 +23,11 @@ describe('AppController (e2e)', () => {
   });
 
   it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
-      .expect(200)
-      .expect('Hello World!');
+    return request(app.getHttpServer()).get('/').expect(200).expect({
+      code: 0,
+      data: 'Hello World!',
+      message: 'ok',
+    });
   });
 
   afterEach(async () => {

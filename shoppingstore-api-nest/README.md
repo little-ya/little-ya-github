@@ -38,7 +38,7 @@ cp -n .env.example .env
 
 启动前，确认已导入本机的 `shopping_store` 数据库并创建应用账号 `nest_app`。在 `.env` 中填写该账号的 `DATABASE_URL`（避免使用 root）、`JWT_SECRET`（至少 32 位随机字符）及可选的 `LEGACY_MD5_SALT`（用于兼容旧库加盐 MD5 密码登录惰性升级）。主机支持 `127.0.0.1`、`localhost`（连接到 `127.0.0.1`）和 `[::1]`。连接串只接受 `mysql://`，请勿附加查询参数或片段。密码中的特殊字符需要做 URL 百分号编码，例如 `#` 写成 `%23`。
 
-从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3，让库结构与本项目的 Prisma 模型一致。
+从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4，让库结构与本项目的 Prisma 模型一致。
 
 ```bash
 pnpm start:dev     # http://localhost:3002（3000/3001 被本机其他项目占用）
@@ -52,12 +52,17 @@ pnpm build         # 产物在 dist/
 库结构变更后，运行 `pnpm prisma:pull` 将模型同步到 `prisma/schema.prisma`。`pnpm prisma:generate` 重新生成 Client，`pnpm prisma:studio` 可查看数据库内容。
 `src/generated/prisma/` 是生成产物，不提交。
 
-当前已开放接口与文档：
+当前已开放接口与文档（标准 JSON 成功响应统一由全局 Interceptor 包裹为 `{ code: 0, data, message: 'ok' }`）：
 
 - `GET /`：健康检查占位接口（`@Public()`）
 - `POST /auth/register`：用户注册（`bcryptjs` 哈希）
 - `POST /auth/login`：账号密码登录（支持历史加盐 MD5 自动升级为 bcrypt，返回 JWT 与权限树）
 - `GET /auth/me`：获取当前登录用户信息、角色与权限树（需 `Authorization: Bearer <token>`）
+- `GET /classifications/tree`、`GET /classifications`、`GET /classifications/:id`：商品分类树、分页检索与详情（`@Public()`）
+- `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限）
+- `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，支持关键词、分类子树、价格区间与排序）
+- `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限）
+- `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + 本地存储，预留 MinIO 切换接口）与软删
 - `GET /docs`：Swagger 接口文档（非生产环境启用）
 
 ## 迁移范围
@@ -67,7 +72,7 @@ pnpm build         # 产物在 dist/
 | 原模块 | 新模块 | 状态 |
 |---|---|---|
 | `userInfoRouter` / `forgetAdminPasswordRouter` | `auth` + `user` | `auth` 已完成（`user` CRUD 与找回密码待迁移） |
-| `productInfoRouter` / `productClassficationRouter` / `photoInfoRouter` | `product` | 待迁移 |
+| `productInfoRouter` / `productClassficationRouter` / `photoInfoRouter` | `product` | 已完成（CRUD、分类树、搜索分页、图片上传与统一响应拦截器） |
 | `categoryInfoRouter` / `postInfoRouter` / `postImgInfoRouter` | `post` | 待迁移 |
 | `commentInfoRouter` | `comment` | 待迁移 |
 | `shoppingCarRouter` | `cart` | 待迁移 |
@@ -79,28 +84,32 @@ pnpm build         # 产物在 dist/
 
 ```
 src/
-├── main.ts           # 启动入口
-├── app-setup.ts      # 全局 ValidationPipe 与 Swagger 初始化
-├── app.module.ts     # 根模块
+├── main.ts           # 启动入口（NestExpressApplication）
+├── app-setup.ts      # 全局 ValidationPipe、静态上传目录与 Swagger 初始化
+├── app.module.ts     # 根模块（含全局 TransformResponseInterceptor）
 ├── app.controller.ts # 占位控制器
 ├── app.service.ts    # 占位服务
+├── common/           # 统一响应拦截器、查询归一化、分页 DTO 与正整数管道
+├── storage/          # 存储接口抽象与本地磁盘实现（预留 MinIO 切换）
 ├── auth/             # 认证模块、JWT 策略与 RBAC Guard
+├── product/          # 商品、分类树与图片上传模块（Controller/Service/Repository）
 ├── prisma/           # PrismaModule / PrismaService
 └── generated/        # Prisma Client 生成产物（不提交）
 
 prisma/
-├── schema.prisma     # 数据模型（由 prisma db pull 生成）
-└── sql/              # Phase 1 / Phase 2 / Phase 3 迁移与校验脚本
+├── schema.prisma     # 数据模型（含 Phase 4 商品分类树字段）
+└── sql/              # Phase 1 / Phase 2 / Phase 3 / Phase 4 迁移与校验脚本
 
 prisma7.config.ts     # Prisma 7 配置（读取 DATABASE_URL）
 test/                 # e2e 测试
 docs/
-├── 2026-12-11-auth-design.md # 认证与 RBAC 鉴权底座设计
-├── database-schema.md        # 18 张表的完整设计（从 dump 反解）
-├── database-recovery.md      # 数据库恢复步骤
-├── db-design/                # 数据库演进与前端联调待办
-├── roadmap.md                # 6 周学习与迁移清单
-└── tools/parse_schema.py     # schema 反解脚本
+├── 2026-12-11-auth-design.md    # 认证与 RBAC 鉴权底座设计
+├── 2026-12-14-product-design.md # 商品模块、分类树、图片上传与统一响应设计
+├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
+├── database-recovery.md         # 数据库恢复步骤
+├── db-design/                   # 数据库演进与前端联调待办
+├── roadmap.md                   # 6 周学习与迁移清单
+└── tools/parse_schema.py        # schema 反解脚本
 ```
 
 ## 相关项目

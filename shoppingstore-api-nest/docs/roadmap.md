@@ -36,12 +36,12 @@
 
 ## 第 3 周：商品模块
 
-- [ ] 商品 CRUD（Module / Controller / Service / Repository 分层）
-- [ ] 分页 + 模糊搜索（对应原 `paramsInit` 的能力）
-- [ ] 商品分类树（对应原 `buildTreeData`）
-- [ ] 图片上传（Multer → 对象存储或本地）
-- [ ] 用 Interceptor 统一响应格式（替代原 `ResultJson`）
-- [ ] 补 `product` 模块的单元测试
+- [x] 商品 CRUD（Module / Controller / Service / Repository 分层）
+- [x] 分页 + 模糊搜索（对应原 `paramsInit` 的能力，新增 `normalizeQuery`）
+- [x] 商品分类树（Phase 4 扩表 `parent_id` + `sort`，`buildClassificationTree` 对应原 `buildTreeData`）
+- [x] 图片上传（Multer 魔数校验 + 抽象 `StorageService` 接口 + 本地磁盘实现；**TODO：后续切换至 MinIO 对象存储**）
+- [x] 用 Interceptor 统一响应格式（`TransformResponseInterceptor`，替代原 `ResultJson`）
+- [x] 补 `product`、`common`、`storage` 模块的单元测试与离线 E2E 测试
 
 ## 第 4 周：订单模块（核心）
 
@@ -62,7 +62,8 @@
 
 ## 第 6 周：部署与复盘
 
-- [ ] Docker Compose：api + mysql + redis 一键启动
+- [ ] Docker Compose：api + mysql + redis + minio 一键启动
+- [ ] **TODO(minio)**：新增 `S3StorageService` 对接 MinIO 对象存储，替换 `StorageModule` 中的 `LocalStorageService` 绑定
 - [ ] GitHub Actions：lint + test
 - [ ] `autocannon` 压测，对比 Express 版本
 - [ ] 写复盘：NestJS 相比 Express 到底解决了什么
@@ -81,6 +82,7 @@
 - [x] 连接池缺失（新项目：Prisma 驱动适配器）
 - [x] JWT 等密钥硬编码（新项目认证模块已改从 `.env` 读取并校验长度 ≥ 32）
 - [x] 密码 md5（新项目认证模块改用 bcrypt，兼容历史加盐 MD5 惰性升级；待全员升级后移除 `LEGACY_MD5_SALT` 兼容分支）
+- [ ] **TODO(minio)**：商品图片当前为本地磁盘存储（`LocalStorageService`），第 6 周引入 Docker Compose 时切换为 MinIO（S3 兼容对象存储）实现
 
 ## 验收标准
 

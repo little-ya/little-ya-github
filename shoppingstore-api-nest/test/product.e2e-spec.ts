@@ -1,0 +1,957 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { JwtService } from '@nestjs/jwt';
+import { Test, TestingModule } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../src/app.module.js';
+import { configureApp } from '../src/app-setup.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+
+interface StoredClassification {
+  id: number;
+  product_type: string;
+  parent_id: number | null;
+  sort: number;
+  create_at: Date;
+  update_at: Date | null;
+  is_del: boolean;
+  created_by: number | null;
+  updated_by: number | null;
+  deleted_by: number | null;
+}
+
+interface StoredProduct {
+  id: number;
+  product_name: string;
+  product_size: string;
+  product_price: number;
+  product_detail: string;
+  classfication_id: number;
+  create_at: Date;
+  update_at: Date | null;
+  is_del: boolean;
+  created_by: number | null;
+  updated_by: number | null;
+  deleted_by: number | null;
+}
+
+interface StoredPhoto {
+  id: number;
+  product_id: number;
+  img_url: string;
+  create_at: Date;
+  is_del: boolean;
+  created_by: number | null;
+  deleted_by: number | null;
+}
+
+const VALID_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52,
+]);
+
+describe('Product & Classification (e2e)', () => {
+  let app: NestExpressApplication;
+  let uploadDir: string;
+  let adminToken: string;
+  let viewerToken: string;
+  let classifications: StoredClassification[];
+  let products: StoredProduct[];
+  let photos: StoredPhoto[];
+
+  function buildMockPrisma() {
+    const matchClassification = (
+      c: StoredClassification,
+      where?: {
+        id?: number;
+        is_del?: boolean;
+        parent_id?: number | null;
+        product_type?: { contains: string };
+      },
+    ): boolean => {
+      if (!where) return true;
+      if (where.id !== undefined && c.id !== where.id) return false;
+      if (where.is_del !== undefined && c.is_del !== where.is_del) return false;
+      if ('parent_id' in where && c.parent_id !== where.parent_id) return false;
+      if (
+        where.product_type?.contains &&
+        !c.product_type.includes(where.product_type.contains)
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const hydrateProduct = (p: StoredProduct) => ({
+      ...p,
+      product_classfication:
+        classifications.find((c) => c.id === p.classfication_id) ?? null,
+      photo_info: photos
+        .filter((ph) => ph.product_id === p.id && !ph.is_del)
+        .sort((a, b) => a.id - b.id)
+        .map((ph) => ({ id: ph.id, img_url: ph.img_url })),
+    });
+
+    const matchProduct = (
+      p: StoredProduct,
+      where?: {
+        id?: number;
+        is_del?: boolean;
+        classfication_id?: number | { in: number[] };
+        product_name?: { contains: string };
+        product_price?: { gte?: number; lte?: number };
+        OR?: Array<{
+          product_name?: { contains: string };
+          product_detail?: { contains: string };
+          product_size?: { contains: string };
+        }>;
+        product_classfication?: {
+          is: { is_del: boolean; product_type: { contains: string } };
+        };
+      },
+    ): boolean => {
+      if (!where) return true;
+      if (where.id !== undefined && p.id !== where.id) return false;
+      if (where.is_del !== undefined && p.is_del !== where.is_del) return false;
+      if (typeof where.classfication_id === 'number') {
+        if (p.classfication_id !== where.classfication_id) return false;
+      } else if (where.classfication_id?.in) {
+        if (!where.classfication_id.in.includes(p.classfication_id)) {
+          return false;
+        }
+      }
+      if (
+        where.product_name?.contains &&
+        !p.product_name.includes(where.product_name.contains)
+      ) {
+        return false;
+      }
+      if (where.product_price?.gte !== undefined) {
+        if (p.product_price < where.product_price.gte) return false;
+      }
+      if (where.product_price?.lte !== undefined) {
+        if (p.product_price > where.product_price.lte) return false;
+      }
+      if (where.OR) {
+        const matched = where.OR.some((clause) => {
+          if (clause.product_name?.contains) {
+            return p.product_name.includes(clause.product_name.contains);
+          }
+          if (clause.product_detail?.contains) {
+            return p.product_detail.includes(clause.product_detail.contains);
+          }
+          if (clause.product_size?.contains) {
+            return p.product_size.includes(clause.product_size.contains);
+          }
+          return false;
+        });
+        if (!matched) return false;
+      }
+      if (where.product_classfication?.is) {
+        const cls = classifications.find((c) => c.id === p.classfication_id);
+        if (
+          !cls ||
+          cls.is_del !== where.product_classfication.is.is_del ||
+          !cls.product_type.includes(
+            where.product_classfication.is.product_type.contains,
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const adminPermissionKeys = [
+      'productClassfication:add',
+      'productClassfication:update',
+      'productClassfication:deleteById',
+      'productInfo:add',
+      'productInfo:update',
+      'productInfo:deleteById',
+    ];
+
+    const mockPrisma = {
+      $transaction: vi.fn(),
+      user_info: {
+        findFirst: vi.fn(
+          async ({ where }: { where: { id?: number; is_del?: boolean } }) => {
+            if (where.id === 1 && where.is_del === false) {
+              return { id: 1, account: 'admin', is_del: false };
+            }
+            if (where.id === 2 && where.is_del === false) {
+              return { id: 2, account: 'viewer', is_del: false };
+            }
+            return null;
+          },
+        ),
+      },
+      user_role_info: {
+        findMany: vi.fn(async ({ where }: { where: { user_id: number } }) => {
+          if (where.user_id !== 1) return [];
+          return [
+            {
+              role_info: {
+                role_name: '超级管理员',
+                role_permission_info: adminPermissionKeys.map((key) => ({
+                  permission_info: { permission_key: key },
+                })),
+              },
+            },
+          ];
+        }),
+      },
+      product_classfication: {
+        findMany: vi.fn(
+          async ({
+            where,
+            skip = 0,
+            take,
+          }: {
+            where?: Parameters<typeof matchClassification>[1];
+            skip?: number;
+            take?: number;
+          }) => {
+            const matched = classifications
+              .filter((c) => matchClassification(c, where))
+              .sort((a, b) => a.sort - b.sort || a.id - b.id);
+            return take === undefined
+              ? matched.slice(skip)
+              : matched.slice(skip, skip + take);
+          },
+        ),
+        count: vi.fn(
+          async ({
+            where,
+          }: {
+            where?: Parameters<typeof matchClassification>[1];
+          }) =>
+            classifications.filter((c) => matchClassification(c, where)).length,
+        ),
+        findFirst: vi.fn(
+          async ({
+            where,
+          }: {
+            where?: Parameters<typeof matchClassification>[1];
+          }) =>
+            classifications.find((c) => matchClassification(c, where)) ?? null,
+        ),
+        create: vi.fn(
+          async ({
+            data,
+          }: {
+            data: Omit<
+              StoredClassification,
+              'id' | 'update_at' | 'updated_by' | 'deleted_by'
+            >;
+          }) => {
+            const nextId =
+              classifications.reduce((max, c) => Math.max(max, c.id), 0) + 1;
+            const created: StoredClassification = {
+              id: nextId,
+              ...data,
+              update_at: null,
+              updated_by: null,
+              deleted_by: null,
+            };
+            classifications.push(created);
+            return created;
+          },
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where?: Parameters<typeof matchClassification>[1];
+            data: Partial<StoredClassification>;
+          }) => {
+            let count = 0;
+            for (const c of classifications) {
+              if (matchClassification(c, where)) {
+                Object.assign(c, data, { update_at: new Date() });
+                count += 1;
+              }
+            }
+            return { count };
+          },
+        ),
+        update: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id: number };
+            data: Partial<StoredClassification>;
+          }) => {
+            const target = classifications.find((c) => c.id === where.id);
+            if (!target) throw new Error('Classification not found');
+            Object.assign(target, data, { update_at: new Date() });
+            return target;
+          },
+        ),
+      },
+      product_info: {
+        count: vi.fn(
+          async ({ where }: { where?: Parameters<typeof matchProduct>[1] }) =>
+            products.filter((p) => matchProduct(p, where)).length,
+        ),
+        findMany: vi.fn(
+          async ({
+            where,
+            orderBy,
+            skip = 0,
+            take,
+          }: {
+            where?: Parameters<typeof matchProduct>[1];
+            orderBy?: Array<Record<string, 'asc' | 'desc'>>;
+            skip?: number;
+            take?: number;
+          }) => {
+            const matched = products.filter((p) => matchProduct(p, where));
+            const primary = orderBy?.[0];
+            if (primary) {
+              const [field, dir] = Object.entries(primary)[0];
+              const factor = dir === 'asc' ? 1 : -1;
+              matched.sort((a, b) => {
+                if (field === 'product_price') {
+                  return (a.product_price - b.product_price) * factor;
+                }
+                if (field === 'create_at') {
+                  return (
+                    (a.create_at.getTime() - b.create_at.getTime()) * factor
+                  );
+                }
+                return (a.id - b.id) * factor;
+              });
+            }
+            const sliced =
+              take === undefined
+                ? matched.slice(skip)
+                : matched.slice(skip, skip + take);
+            return sliced.map(hydrateProduct);
+          },
+        ),
+        findFirst: vi.fn(
+          async ({ where }: { where?: Parameters<typeof matchProduct>[1] }) => {
+            const found = products.find((p) => matchProduct(p, where));
+            return found ? hydrateProduct(found) : null;
+          },
+        ),
+        create: vi.fn(
+          async ({
+            data,
+          }: {
+            data: Omit<
+              StoredProduct,
+              'id' | 'update_at' | 'updated_by' | 'deleted_by'
+            > & {
+              photo_info?: {
+                create: Array<{
+                  img_url: string;
+                  create_at: Date;
+                  is_del: boolean;
+                  created_by: number;
+                }>;
+              };
+            };
+          }) => {
+            const nextId =
+              products.reduce((max, p) => Math.max(max, p.id), 0) + 1;
+            const created: StoredProduct = {
+              id: nextId,
+              product_name: data.product_name,
+              product_size: data.product_size,
+              product_price: data.product_price,
+              product_detail: data.product_detail,
+              classfication_id: data.classfication_id,
+              create_at: data.create_at,
+              update_at: null,
+              is_del: false,
+              created_by: data.created_by,
+              updated_by: null,
+              deleted_by: null,
+            };
+            products.push(created);
+            if (data.photo_info?.create) {
+              for (const ph of data.photo_info.create) {
+                const nextPhotoId =
+                  photos.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+                photos.push({
+                  id: nextPhotoId,
+                  product_id: created.id,
+                  img_url: ph.img_url,
+                  create_at: ph.create_at,
+                  is_del: false,
+                  created_by: ph.created_by,
+                  deleted_by: null,
+                });
+              }
+            }
+            return hydrateProduct(created);
+          },
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where?: Parameters<typeof matchProduct>[1];
+            data: Partial<StoredProduct>;
+          }) => {
+            let count = 0;
+            for (const p of products) {
+              if (matchProduct(p, where)) {
+                Object.assign(p, data, { update_at: new Date() });
+                count += 1;
+              }
+            }
+            return { count };
+          },
+        ),
+        update: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id: number };
+            data: Partial<StoredProduct>;
+          }) => {
+            const target = products.find((p) => p.id === where.id);
+            if (!target) throw new Error('Product not found');
+            Object.assign(target, data, { update_at: new Date() });
+            return hydrateProduct(target);
+          },
+        ),
+      },
+      photo_info: {
+        create: vi.fn(
+          async ({
+            data,
+          }: {
+            data: Omit<StoredPhoto, 'id' | 'deleted_by'>;
+          }) => {
+            const nextPhotoId =
+              photos.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+            const created: StoredPhoto = {
+              id: nextPhotoId,
+              ...data,
+              deleted_by: null,
+            };
+            photos.push(created);
+            return { id: created.id, img_url: created.img_url };
+          },
+        ),
+        findFirst: vi.fn(
+          async ({
+            where,
+          }: {
+            where: { id: number; product_id: number; is_del: boolean };
+          }) =>
+            photos.find(
+              (ph) =>
+                ph.id === where.id &&
+                ph.product_id === where.product_id &&
+                ph.is_del === where.is_del,
+            ) ?? null,
+        ),
+        update: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id: number };
+            data: Partial<StoredPhoto>;
+          }) => {
+            const target = photos.find((ph) => ph.id === where.id);
+            if (!target) throw new Error('Photo not found');
+            Object.assign(target, data);
+            return target;
+          },
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id?: number; product_id?: number; is_del?: boolean };
+            data: Partial<StoredPhoto>;
+          }) => {
+            let count = 0;
+            for (const ph of photos) {
+              if (
+                (where.id === undefined || ph.id === where.id) &&
+                (where.product_id === undefined ||
+                  ph.product_id === where.product_id) &&
+                (where.is_del === undefined || ph.is_del === where.is_del)
+              ) {
+                Object.assign(ph, data);
+                count += 1;
+              }
+            }
+            return { count };
+          },
+        ),
+      },
+    };
+
+    mockPrisma.$transaction.mockImplementation(
+      async <T>(cb: (tx: typeof mockPrisma) => Promise<T>): Promise<T> =>
+        cb(mockPrisma),
+    );
+    return mockPrisma;
+  }
+
+  async function bootstrapApp(envOverrides?: Record<string, string>) {
+    uploadDir = await mkdtemp(path.join(os.tmpdir(), 'product-e2e-uploads-'));
+    vi.stubEnv('JWT_SECRET', 'e2e-product-jwt-secret-at-least-32-chars');
+    vi.stubEnv('JWT_EXPIRES_IN', '1h');
+    vi.stubEnv('UPLOAD_DIR', uploadDir);
+    vi.stubEnv('UPLOAD_PUBLIC_PREFIX', '/uploads');
+    if (envOverrides) {
+      for (const [k, v] of Object.entries(envOverrides)) {
+        vi.stubEnv(k, v);
+      }
+    }
+
+    classifications = [
+      {
+        id: 1,
+        product_type: '电子产品',
+        parent_id: null,
+        sort: 1,
+        create_at: new Date('2024-01-01T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 2,
+        product_type: '智能手机',
+        parent_id: 1,
+        sort: 1,
+        create_at: new Date('2024-01-02T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 7,
+        product_type: '零食',
+        parent_id: null,
+        sort: 2,
+        create_at: new Date('2024-01-03T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 9,
+        product_type: '文具用品',
+        parent_id: null,
+        sort: 3,
+        create_at: new Date('2024-01-04T00:00:00Z'),
+        update_at: null,
+        is_del: true,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+    ];
+
+    products = [
+      {
+        id: 1,
+        product_name: 'iPhone 16 Pro',
+        product_size: '256G',
+        product_price: 7999,
+        product_detail: '钛金属旗舰手机',
+        classfication_id: 2,
+        create_at: new Date('2024-02-01T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 15,
+        product_name: '历史遗留商品',
+        product_size: '1件',
+        product_price: 100,
+        product_detail: '引用已软删分类的商品',
+        classfication_id: 9,
+        create_at: new Date('2024-02-02T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+    ];
+
+    photos = [
+      {
+        id: 10,
+        product_id: 1,
+        img_url: '/uploads/products/2024-02/existing.png',
+        create_at: new Date('2024-02-01T00:00:00Z'),
+        is_del: false,
+        created_by: null,
+        deleted_by: null,
+      },
+    ];
+
+    const mockPrisma = buildMockPrisma();
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(PrismaService)
+      .useValue(mockPrisma)
+      .compile();
+
+    app = moduleFixture.createNestApplication<NestExpressApplication>();
+    configureApp(app);
+    await app.init();
+
+    const jwtService = app.get(JwtService);
+    adminToken = jwtService.sign({ sub: 1, account: 'admin' });
+    viewerToken = jwtService.sign({ sub: 2, account: 'viewer' });
+  }
+
+  beforeEach(async () => {
+    await bootstrapApp();
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    vi.unstubAllEnvs();
+    if (uploadDir) {
+      await rm(uploadDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves public classification tree, pagination, detail, and enforces write RBAC + cycle/conflict checks', async () => {
+    const treeRes = await request(app.getHttpServer())
+      .get('/classifications/tree')
+      .expect(200);
+
+    expect(treeRes.body.code).toBe(0);
+    expect(treeRes.body.data).toHaveLength(2);
+    expect(treeRes.body.data[0].id).toBe(1);
+    expect(treeRes.body.data[0].children).toHaveLength(1);
+    expect(treeRes.body.data[0].children[0].id).toBe(2);
+
+    // 匿名分页列表与详情查询（含 404 与 32 位 int 上界校验）
+    const listRes = await request(app.getHttpServer())
+      .get('/classifications?root_only=true&page=1&pageSize=10')
+      .expect(200);
+    expect(listRes.body.data.total).toBe(2);
+    expect(listRes.body.data.items.map((i: { id: number }) => i.id)).toEqual([
+      1, 7,
+    ]);
+
+    const detailRes = await request(app.getHttpServer())
+      .get('/classifications/1')
+      .expect(200);
+    expect(detailRes.body.data.product_type).toBe('电子产品');
+    await request(app.getHttpServer()).get('/classifications/999').expect(404);
+    await request(app.getHttpServer())
+      .get('/classifications?parent_id=3000000000')
+      .expect(400);
+
+    // 互斥参数拒绝
+    await request(app.getHttpServer())
+      .get('/classifications?root_only=true&parent_id=1')
+      .expect(400);
+
+    // 未登录 401 / 无权限 403
+    await request(app.getHttpServer())
+      .post('/classifications')
+      .send({ product_type: '平板电脑', parent_id: 1 })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .post('/classifications')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ product_type: '平板电脑', parent_id: 1 })
+      .expect(403);
+
+    // 管理员创建子分类
+    const createRes = await request(app.getHttpServer())
+      .post('/classifications')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_type: '平板电脑', parent_id: 1, sort: 2 })
+      .expect(201);
+    const createdId = createRes.body.data.id as number;
+    expect(createRes.body.data).toMatchObject({
+      product_type: '平板电脑',
+      parent_id: 1,
+      sort: 2,
+    });
+
+    // 空 PATCH / 显式 null 非空字段 / 成环 -> 400；正常 PATCH -> 200
+    await request(app.getHttpServer())
+      .patch(`/classifications/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/classifications/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_type: null })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/classifications/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ sort: null })
+      .expect(400);
+
+    const patchClsRes = await request(app.getHttpServer())
+      .patch(`/classifications/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_type: '平板设备', sort: 5 })
+      .expect(200);
+    expect(patchClsRes.body.data).toMatchObject({
+      id: createdId,
+      product_type: '平板设备',
+      sort: 5,
+    });
+
+    await request(app.getHttpServer())
+      .patch('/classifications/1')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ parent_id: createdId })
+      .expect(400);
+
+    // 含子分类(1)或含商品(2)删除返回 409；空叶子节点可软删
+    await request(app.getHttpServer())
+      .delete('/classifications/1')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .delete('/classifications/2')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .delete(`/classifications/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200)
+      .expect({
+        code: 0,
+        data: { id: createdId, deleted: true },
+        message: 'ok',
+      });
+  });
+
+  it('handles product CRUD, subtree search, blank query params, and legacy soft-deleted classification safely', async () => {
+    // 历史商品 #15 引用已软删分类 #9：返回 classification: null
+    const legacyRes = await request(app.getHttpServer())
+      .get('/products/15')
+      .expect(200);
+    expect(legacyRes.body.data.id).toBe(15);
+    expect(legacyRes.body.data.classification).toBeNull();
+
+    // 按已软删分类 #9 筛选返回空 200 分页
+    const deletedClsQuery = await request(app.getHttpServer())
+      .get('/products?classification_id=9')
+      .expect(200);
+    expect(deletedClsQuery.body.data.items).toEqual([]);
+    expect(deletedClsQuery.body.data.total).toBe(0);
+
+    // 按父分类 #1 筛选自动展开子分类 #2 命中 iPhone 16 Pro；空串参数不报错
+    const subtreeRes = await request(app.getHttpServer())
+      .get('/products?classification_id=1&keyword=&min_price=&max_price=')
+      .expect(200);
+    expect(subtreeRes.body.data.items.map((i: { id: number }) => i.id)).toEqual(
+      [1],
+    );
+
+    // 价格区间倒置、非法路由 ID、32 位 int 上界与超界页码 -> 400
+    await request(app.getHttpServer())
+      .get('/products?min_price=500&max_price=100')
+      .expect(400);
+    await request(app.getHttpServer()).get('/products/0').expect(400);
+    await request(app.getHttpServer()).get('/products/3000000000').expect(400);
+    await request(app.getHttpServer())
+      .get('/products?page=300000000')
+      .expect(400);
+
+    // 无效 body classification_id 与不安全 photo_urls -> 400
+    await request(app.getHttpServer())
+      .post('/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        product_name: '坏分类商品',
+        product_size: 'M',
+        product_price: 99,
+        product_detail: '详情',
+        classification_id: 9,
+      })
+      .expect(400);
+
+    for (const badUrl of [
+      '//evil.example/x.png',
+      '/\\evil.example/x.png',
+      '/',
+    ]) {
+      await request(app.getHttpServer())
+        .post('/products')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          product_name: '坏链接商品',
+          product_size: 'M',
+          product_price: 99,
+          product_detail: '详情',
+          classification_id: 7,
+          photo_urls: [badUrl],
+        })
+        .expect(400);
+    }
+
+    // 管理员创建 -> 更新 -> 软删级联照片
+    const createdRes = await request(app.getHttpServer())
+      .post('/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        product_name: '每日坚果',
+        product_size: '750g',
+        product_price: 89.5,
+        product_detail: '混合坚果礼盒',
+        classification_id: 7,
+        photo_urls: ['/uploads/products/2026-12/init.png'],
+      })
+      .expect(201);
+    const createdId = createdRes.body.data.id as number;
+    expect(createdRes.body.data.photos).toHaveLength(1);
+
+    await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_name: null })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ classification_id: 9 })
+      .expect(400);
+
+    const updatedRes = await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_price: 79.9 })
+      .expect(200);
+    expect(updatedRes.body.data.product_price).toBe(79.9);
+
+    await request(app.getHttpServer())
+      .delete(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get(`/products/${createdId}`)
+      .expect(404);
+    expect(
+      photos.filter((p) => p.product_id === createdId && !p.is_del),
+    ).toHaveLength(0);
+  });
+
+  it('uploads valid PNG photos, serves them statically, rejects spoofed files, and soft-deletes photos', async () => {
+    const uploadRes = await request(app.getHttpServer())
+      .post('/products/1/photos')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('files', VALID_PNG, {
+        filename: '../../evil.png',
+        contentType: 'image/png',
+      })
+      .expect(201);
+
+    expect(uploadRes.body.code).toBe(0);
+    expect(uploadRes.body.data).toHaveLength(1);
+    const uploaded = uploadRes.body.data[0] as { id: number; img_url: string };
+    expect(uploaded.img_url).toMatch(
+      /^\/uploads\/products\/\d{4}-\d{2}\/[0-9a-f-]+\.png$/,
+    );
+
+    // 静态资源可取回完全一致的字节且带 nosniff 响应头
+    const staticRes = await request(app.getHttpServer())
+      .get(uploaded.img_url)
+      .expect(200);
+    expect(staticRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.compare(staticRes.body as Buffer, VALID_PNG)).toBe(0);
+
+    // 伪造魔数被 400 拒绝
+    await request(app.getHttpServer())
+      .post('/products/1/photos')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('files', Buffer.from('not really a jpeg'), {
+        filename: 'fake.jpg',
+        contentType: 'image/jpeg',
+      })
+      .expect(400);
+
+    // 软删除图片后不再出现在商品详情中
+    await request(app.getHttpServer())
+      .delete(`/products/1/photos/${uploaded.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const detailRes = await request(app.getHttpServer())
+      .get('/products/1')
+      .expect(200);
+    expect(
+      detailRes.body.data.photos.some(
+        (p: { id: number }) => p.id === uploaded.id,
+      ),
+    ).toBe(false);
+  });
+
+  it('enforces runtime UPLOAD_MAX_FILE_SIZE_BYTES via MulterModule.registerAsync with 413', async () => {
+    await app.close();
+    await rm(uploadDir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+
+    await bootstrapApp({ UPLOAD_MAX_FILE_SIZE_BYTES: '32' });
+
+    const oversizedPng = Buffer.concat([VALID_PNG, Buffer.alloc(64)]);
+    await request(app.getHttpServer())
+      .post('/products/1/photos')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('files', oversizedPng, {
+        filename: 'too-big.png',
+        contentType: 'image/png',
+      })
+      .expect(413);
+  });
+
+  it('exposes product and classification endpoints in Swagger OpenAPI document', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/docs-json')
+      .expect(200);
+
+    expect(res.body.paths['/products']).toBeDefined();
+    expect(res.body.paths['/products/{id}']).toBeDefined();
+    expect(res.body.paths['/products/{id}/photos']).toBeDefined();
+    expect(res.body.paths['/classifications']).toBeDefined();
+    expect(res.body.paths['/classifications/tree']).toBeDefined();
+  });
+});
