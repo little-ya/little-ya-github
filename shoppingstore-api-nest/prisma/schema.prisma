@@ -187,17 +187,24 @@ model post_info {
   @@index([user_id], map: "user_id")
 }
 
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
 model product_classfication {
-  id           Int            @id @default(autoincrement())
-  product_type String         @db.VarChar(255)
-  create_at    DateTime       @db.DateTime(0)
-  update_at    DateTime?      @db.DateTime(0)
-  is_del       Boolean        @default(false)
-  deleted_at   DateTime?      @db.DateTime(0)
-  created_by   Int?
-  updated_by   Int?
-  deleted_by   Int?
-  product_info product_info[]
+  id                          Int                     @id @default(autoincrement())
+  product_type                String                  @db.VarChar(255)
+  parent_id                   Int?
+  sort                        Int                     @default(0)
+  create_at                   DateTime                @db.DateTime(0)
+  update_at                   DateTime?               @db.DateTime(0)
+  is_del                      Boolean                 @default(false)
+  deleted_at                  DateTime?               @db.DateTime(0)
+  created_by                  Int?
+  updated_by                  Int?
+  deleted_by                  Int?
+  product_classfication       product_classfication?  @relation("product_classficationToproduct_classfication", fields: [parent_id], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "fk_product_classfication_parent")
+  other_product_classfication product_classfication[] @relation("product_classficationToproduct_classfication")
+  product_info                product_info[]
+
+  @@index([parent_id], map: "idx_product_classfication_parent")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments

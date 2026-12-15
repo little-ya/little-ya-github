@@ -59,6 +59,25 @@
 
 > 首轮回填曾把 822 行 `update_at` 刷成迁移时间（已改为 `update_at = update_at` 自赋值）；历史值已通过 [phase2-restore-update-at.sql](../../prisma/sql/phase2-restore-update-at.sql) 从执行前备份恢复，复核 0 行残留。
 
+## 已完成（2026-12-14，phase3-auth-password）
+
+| 变更 | 验证结果 |
+|---|---|
+| `user_info.password` 扩容至 `VARCHAR(255) NOT NULL` | 校验通过，支持 60 字符 bcrypt 与历史 MD5 惰性升级 |
+| Prisma 模型同步 | `db pull` 后 build / lint / 单测 / e2e 全部通过 |
+
+设计：[../2026-12-11-auth-design.md](../2026-12-11-auth-design.md)；脚本：[../../prisma/sql/phase3-auth-password.sql](../../prisma/sql/phase3-auth-password.sql)；校验：[../../prisma/sql/phase3-auth-password-verify.sql](../../prisma/sql/phase3-auth-password-verify.sql)
+
+## 已完成（2026-12-14，phase4-product-classification-tree）
+
+| 变更 | 验证结果 |
+|---|---|
+| `product_classfication.parent_id`（`INT NULL DEFAULT NULL`）与 `sort`（`INT NOT NULL DEFAULT 0`） | 校验通过，现有分类默认根节点无数据破坏 |
+| 索引 `idx_product_classfication_parent` 与自引用外键 `fk_product_classfication_parent`（`RESTRICT`） | 已核对存在 |
+| Prisma 模型同步 | `db pull` 零偏差；build / lint / 66 单测 / 19 e2e 全部通过 |
+
+设计：[../2026-12-14-product-design.md](../2026-12-14-product-design.md)；脚本：[../../prisma/sql/phase4-product-classification-tree.sql](../../prisma/sql/phase4-product-classification-tree.sql)；校验：[../../prisma/sql/phase4-product-classification-tree-verify.sql](../../prisma/sql/phase4-product-classification-tree-verify.sql)
+
 ## 待完成概览
 
 - ⏳ 商品库存 `stock` 与下单原子扣减。
@@ -75,6 +94,8 @@
 
 1. ✅ 第一批（2026-12-10）：低风险 DDL，已完成并验证。
 2. ✅ 第二批（2026-12-10）：时间字段/软删除/审计，已完成并验证。
-3. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减，随订单模块实施。
-4. ⏳ 需要业务决策：`stock` 初始值、时区历史数据是否转换。
-5. ⏳ 前端转换完成后：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。
+3. ✅ 第三批（2026-12-14）：`user_info.password` 扩容至 `VARCHAR(255)`，随认证模块完成并验证。
+4. ✅ 第四批（2026-12-14）：`product_classfication` 新增 `parent_id` / `sort` / 自引用外键，随商品模块完成并验证。
+5. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减，随订单模块实施。
+6. ⏳ 需要业务决策：`stock` 初始值、时区历史数据是否转换。
+7. ⏳ 前端转换完成后：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。
