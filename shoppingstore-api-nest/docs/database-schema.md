@@ -21,7 +21,7 @@
 | photo_info | 商品图片 | 10 | 79 | 1 |
 | post_img_info | 帖子图片 | 10 | 351 | 1 |
 | post_info | 社区帖子 | 13 | 77 | 2 |
-| product_classfication | 商品分类 | 9 | 15 | 0 |
+| product_classfication | 商品分类（树形） | 11 | 15 | 1 |
 | product_comment | 商品评价 | 12 | 5 | 3 |
 | product_info | 商品 | 13 | 44 | 1 |
 | role_info | 角色 | 9 | 8 | 0 |
@@ -46,6 +46,7 @@ erDiagram
   post_img_info }o--|| post_info : "post_id"
   post_info }o--|| category_info : "category_id"
   post_info }o--|| user_info : "user_id"
+  product_classfication }o--o| product_classfication : "parent_id"
   product_comment }o--|| product_info : "product_id"
   product_comment }o--|| user_info : "user_id"
   product_comment }o--|| order_info : "order_id"
@@ -252,12 +253,14 @@ erDiagram
 
 **外键**：category_id → category_info.id；user_id → user_info.id
 
-### product_classfication — 商品分类（15 行）
+### product_classfication — 商品分类（树形）（15 行）
 
 | 字段 | 类型 | 允许空 | 默认 | 说明 |
 |---|---|---|---|---|
 | `id` | int(11) | 否 |  | 自增 |
 | `product_type` | varchar(255) | 否 |  |  |
+| `parent_id` | int | 是 | NULL | 父分类 id，NULL 表示顶级分类 |
+| `sort` | int | 否 | 0 | 同级排序（升序） |
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
@@ -266,7 +269,9 @@ erDiagram
 | `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
 | `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
-**索引**：UNIQUE PRIMARY(id)
+**索引**：UNIQUE PRIMARY(id)；idx_product_classfication_parent(parent_id)
+
+**外键**：parent_id → product_classfication.id
 
 ### product_comment — 商品评价（5 行）
 
@@ -484,5 +489,7 @@ erDiagram
 | 2026-12-10 | [时间字段、软删除与审计](db-design/2026-12-10-time-soft-delete-audit.md) | ✅ 已完成 |
 | 2026-12-10 | [外键缺失](db-design/2026-12-10-foreign-keys.md) | 🚧 部分完成 |
 | 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
+| 2026-12-11 | [认证与 RBAC 鉴权底座设计](2026-12-11-auth-design.md)（Phase 3 密码列扩容） | ✅ 已完成 |
+| 2026-12-14 | [商品模块与统一响应底座设计](2026-12-14-product-design.md)（Phase 4 商品分类树） | ✅ 已完成 |
 
 命名与状态约定见 [db-design/README.md](db-design/README.md)。
