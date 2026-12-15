@@ -17,6 +17,7 @@ import {
   MAX_MYSQL_INT,
   trimString,
 } from '../../common/utils/normalize-query.js';
+import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-places.validator.js';
 
 export const MAX_PRODUCT_PHOTOS = 9;
 // 拒绝空串、单独 "/"、协议相对路径 "//" 或 "/\" 以及控制字符
@@ -44,7 +45,8 @@ export class CreateProductDto {
     maximum: 99999999.99,
     description: '商品价格（最多 2 位小数）',
   })
-  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsMaxDecimalPlaces(2)
   @Min(0)
   @Max(99999999.99)
   product_price!: number;

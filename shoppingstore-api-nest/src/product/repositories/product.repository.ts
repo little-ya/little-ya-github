@@ -226,12 +226,11 @@ export class ProductRepository {
   ): Promise<ProductPhotoRecord[]> {
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
-      // 磁盘写入后在事务内复核商品未软删，防止并发删除产生孤立图片记录
-      const activeProduct = await tx.product_info.findFirst({
-        where: { id: productId, is_del: false },
-        select: { id: true },
-      });
-      if (!activeProduct) {
+      // 使用 FOR SHARE 锁定有效商品行，与并发 softDeleteWithPhotos 的行写锁互斥，防止已软删商品残留有效图片
+      const lockedProduct = await tx.$queryRaw<
+        Array<{ id: number }>
+      >`SELECT id FROM product_info WHERE id = ${productId} AND is_del = 0 FOR SHARE`;
+      if (lockedProduct.length === 0) {
         throw new NotFoundException('商品不存在');
       }
 

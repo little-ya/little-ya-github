@@ -11,6 +11,10 @@ interface ImageFileInput {
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const GIF87A_MAGIC = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]);
+const GIF89A_MAGIC = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+const RIFF_MAGIC = Buffer.from([0x52, 0x49, 0x46, 0x46]);
+const WEBP_MAGIC = Buffer.from([0x57, 0x45, 0x42, 0x50]);
 
 function detectImageType(buffer: Buffer): ValidatedImageFile | null {
   if (
@@ -27,18 +31,18 @@ function detectImageType(buffer: Buffer): ValidatedImageFile | null {
   }
 
   if (buffer.length >= 6) {
-    const gifHeader = buffer.subarray(0, 6).toString('ascii');
-    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+    const gifHeader = buffer.subarray(0, 6);
+    if (gifHeader.equals(GIF87A_MAGIC) || gifHeader.equals(GIF89A_MAGIC)) {
       return { extension: 'gif', mimeType: 'image/gif' };
     }
   }
 
-  if (buffer.length >= 12) {
-    const riff = buffer.subarray(0, 4).toString('ascii');
-    const webp = buffer.subarray(8, 12).toString('ascii');
-    if (riff === 'RIFF' && webp === 'WEBP') {
-      return { extension: 'webp', mimeType: 'image/webp' };
-    }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).equals(RIFF_MAGIC) &&
+    buffer.subarray(8, 12).equals(WEBP_MAGIC)
+  ) {
+    return { extension: 'webp', mimeType: 'image/webp' };
   }
 
   return null;

@@ -65,59 +65,56 @@ describe('ClassificationService', () => {
     expect(repo.create).not.toHaveBeenCalled();
   });
 
-  it('rejects empty PATCH payload and missing parent_id on update with 400', async () => {
+  it('rejects empty PATCH payload and self-parenting before touching repository', async () => {
     await expect(service.update(1, {}, 1)).rejects.toThrow(BadRequestException);
-
-    repo.findActiveById.mockResolvedValueOnce(makeRecord(1, '数码', null));
-    repo.findAllActive.mockResolvedValueOnce([makeRecord(1, '数码', null)]);
-
-    await expect(service.update(1, { parent_id: 999 }, 1)).rejects.toThrow(
-      BadRequestException,
-    );
-    expect(repo.updateActive).not.toHaveBeenCalled();
-  });
-
-  it('prevents self-parenting and ancestor cycles on PATCH', async () => {
-    repo.findActiveById.mockResolvedValue(makeRecord(1, '数码', null));
     await expect(service.update(1, { parent_id: 1 }, 1)).rejects.toThrow(
       BadRequestException,
     );
-
-    // 1 -> 2 -> 3, moving 1 under 3 must fail
-    repo.findActiveById.mockResolvedValueOnce(makeRecord(1, '数码', null));
-    repo.findAllActive.mockResolvedValueOnce([
-      makeRecord(1, '数码', null),
-      makeRecord(2, '手机', 1),
-      makeRecord(3, '安卓手机', 2),
-    ]);
-
-    await expect(service.update(1, { parent_id: 3 }, 1)).rejects.toThrow(
-      BadRequestException,
-    );
     expect(repo.updateActive).not.toHaveBeenCalled();
   });
 
-  it('propagates 409 Conflict when transactional softDeleteIfUnused detects children or products', async () => {
+  it('propagates transactional hierarchy validation errors and 409 Conflict from repository', async () => {
+    repo.updateActive.mockRejectedValueOnce(
+      new BadRequestException('不能将分类设置为自身或子分类的下级'),
+    );
+    await expect(service.update(1, { parent_id: 3 }, 1)).rejects.toThrow(
+      BadRequestException,
+    );
+
     repo.softDeleteIfUnused.mockRejectedValueOnce(
       new ConflictException('该分类下存在未删除的子分类，无法删除'),
     );
-
     await expect(service.remove(1, 10)).rejects.toThrow(ConflictException);
   });
 
   it('throws 404 when target classification does not exist on findById/update/remove', async () => {
     repo.findActiveById.mockResolvedValue(null);
+    repo.updateActive.mockResolvedValueOnce(null);
     repo.softDeleteIfUnused.mockRejectedValueOnce(
       new NotFoundException('商品分类不存在'),
     );
 
     await expect(service.findById(404)).rejects.toThrow(NotFoundException);
-    await expect(service.remove(404, 1)).rejects.toThrow(NotFoundException);
-
-    repo.findActiveById.mockResolvedValueOnce(makeRecord(1, '数码', null));
-    repo.updateActive.mockResolvedValueOnce(null);
     await expect(
-      service.update(1, { product_type: '新名称' }, 1),
+      service.update(404, { product_type: '新名称' }, 1),
     ).rejects.toThrow(NotFoundException);
+    await expect(service.remove(404, 1)).rejects.toThrow(NotFoundException);
+  });
+
+  it('returns mapped DTO on valid update', async () => {
+    repo.updateActive.mockResolvedValueOnce(makeRecord(2, '智能手机', 1, 5));
+
+    const updated = await service.update(
+      2,
+      { product_type: '智能手机', parent_id: 1, sort: 5 },
+      10,
+    );
+
+    expect(updated).toMatchObject({
+      id: 2,
+      product_type: '智能手机',
+      parent_id: 1,
+      sort: 5,
+    });
   });
 });

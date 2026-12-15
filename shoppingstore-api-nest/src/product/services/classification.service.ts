@@ -121,37 +121,8 @@ export class ClassificationService {
       throw new BadRequestException('请至少提供一个待更新字段');
     }
 
-    const existing = await this.repository.findActiveById(id);
-    if (!existing) {
-      throw new NotFoundException('商品分类不存在');
-    }
-
-    if (dto.parent_id !== undefined && dto.parent_id !== null) {
-      if (dto.parent_id === id) {
-        throw new BadRequestException('不能将分类设置为自身或子分类的下级');
-      }
-
-      const allActive = await this.repository.findAllActive();
-      const parentMap = new Map<number, number | null>(
-        allActive.map((item) => [
-          item.id,
-          item.parent_id === 0 ? null : item.parent_id,
-        ]),
-      );
-
-      if (!parentMap.has(dto.parent_id)) {
-        throw new BadRequestException('父分类不存在');
-      }
-
-      let cursor: number | null | undefined = dto.parent_id;
-      const visited = new Set<number>([id]);
-      while (cursor !== null && cursor !== undefined) {
-        if (visited.has(cursor)) {
-          throw new BadRequestException('不能将分类设置为自身或子分类的下级');
-        }
-        visited.add(cursor);
-        cursor = parentMap.get(cursor);
-      }
+    if (dto.parent_id !== undefined && dto.parent_id === id) {
+      throw new BadRequestException('不能将分类设置为自身或子分类的下级');
     }
 
     const updated = await this.repository.updateActive(id, {

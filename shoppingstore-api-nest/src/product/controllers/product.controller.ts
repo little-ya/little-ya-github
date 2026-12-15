@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Param,
   Patch,
   Post,
   Query,
@@ -21,6 +20,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -29,7 +29,7 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator.js';
 import { Permissions } from '../../auth/decorators/permissions.decorator.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../../auth/types/auth-user.interface.js';
-import { ParsePositiveIntPipe } from '../../common/pipes/parse-positive-int.pipe.js';
+import { PositiveIntParam } from '../../common/decorators/positive-int-param.decorator.js';
 import {
   CreateProductDto,
   MAX_PRODUCT_PHOTOS,
@@ -61,12 +61,11 @@ export class ProductController {
 
   @Public()
   @Get(':id')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品正整数 ID' })
   @ApiOperation({ summary: '查询单个商品详情（含有效分类与有效图片）' })
   @ApiOkResponse({ type: ProductItemDto })
   @ApiNotFoundResponse({ description: '商品不存在' })
-  findById(
-    @Param('id', ParsePositiveIntPipe) id: number,
-  ): Promise<ProductItemDto> {
+  findById(@PositiveIntParam('id') id: number): Promise<ProductItemDto> {
     return this.productService.findById(id);
   }
 
@@ -88,6 +87,7 @@ export class ProductController {
   @Patch(':id')
   @ApiBearerAuth()
   @Permissions('productInfo:update')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品正整数 ID' })
   @ApiOperation({ summary: '更新商品信息' })
   @ApiOkResponse({ type: ProductItemDto })
   @ApiBadRequestResponse({ description: '参数校验失败、空请求体或分类不存在' })
@@ -95,7 +95,7 @@ export class ProductController {
   @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
   @ApiForbiddenResponse({ description: '缺少 productInfo:update 权限' })
   update(
-    @Param('id', ParsePositiveIntPipe) id: number,
+    @PositiveIntParam('id') id: number,
     @Body() dto: UpdateProductDto,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<ProductItemDto> {
@@ -105,13 +105,14 @@ export class ProductController {
   @Delete(':id')
   @ApiBearerAuth()
   @Permissions('productInfo:deleteById')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品正整数 ID' })
   @ApiOperation({ summary: '软删除商品并级联软删除关联图片' })
   @ApiOkResponse({ type: DeleteProductResponseDto })
   @ApiNotFoundResponse({ description: '商品不存在' })
   @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
   @ApiForbiddenResponse({ description: '缺少 productInfo:deleteById 权限' })
   remove(
-    @Param('id', ParsePositiveIntPipe) id: number,
+    @PositiveIntParam('id') id: number,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<DeleteProductResponseDto> {
     return this.productService.remove(id, user.userId);
@@ -121,6 +122,7 @@ export class ProductController {
   @ApiBearerAuth()
   @Permissions('productInfo:update')
   @UseInterceptors(FilesInterceptor('files', MAX_PRODUCT_PHOTOS))
+  @ApiParam({ name: 'id', type: 'integer', description: '商品正整数 ID' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -143,7 +145,7 @@ export class ProductController {
   @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
   @ApiForbiddenResponse({ description: '缺少 productInfo:update 权限' })
   uploadPhotos(
-    @Param('id', ParsePositiveIntPipe) id: number,
+    @PositiveIntParam('id') id: number,
     @UploadedFiles() files: Express.Multer.File[] | undefined,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<ProductPhotoDto[]> {
@@ -153,14 +155,20 @@ export class ProductController {
   @Delete(':id/photos/:photoId')
   @ApiBearerAuth()
   @Permissions('productInfo:update')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品正整数 ID' })
+  @ApiParam({
+    name: 'photoId',
+    type: 'integer',
+    description: '商品图片正整数 ID',
+  })
   @ApiOperation({ summary: '软删除商品单张图片' })
   @ApiOkResponse({ type: DeleteProductPhotoResponseDto })
   @ApiNotFoundResponse({ description: '商品或图片不存在' })
   @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
   @ApiForbiddenResponse({ description: '缺少 productInfo:update 权限' })
   removePhoto(
-    @Param('id', ParsePositiveIntPipe) id: number,
-    @Param('photoId', ParsePositiveIntPipe) photoId: number,
+    @PositiveIntParam('id') id: number,
+    @PositiveIntParam('photoId') photoId: number,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<DeleteProductPhotoResponseDto> {
     return this.productService.removePhoto(id, photoId, user.userId);

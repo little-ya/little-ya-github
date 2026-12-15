@@ -19,6 +19,7 @@ import {
   parseOptionalNumber,
   trimToUndefined,
 } from '../../common/utils/normalize-query.js';
+import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-places.validator.js';
 
 export const PRODUCT_SORT_FIELDS = [
   'id',
@@ -95,7 +96,8 @@ export class QueryProductDto extends PaginationQueryDto {
   })
   @IsOptional()
   @Transform(parseOptionalNumber)
-  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsMaxDecimalPlaces(2)
   @Min(0)
   @Max(99999999.99)
   min_price?: number;
@@ -108,7 +110,8 @@ export class QueryProductDto extends PaginationQueryDto {
   })
   @IsOptional()
   @Transform(parseOptionalNumber)
-  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsMaxDecimalPlaces(2)
   @Min(0)
   @Max(99999999.99)
   max_price?: number;

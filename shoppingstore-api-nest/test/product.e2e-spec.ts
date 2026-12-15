@@ -175,6 +175,30 @@ describe('Product & Classification (e2e)', () => {
 
     const mockPrisma = {
       $transaction: vi.fn(),
+      $queryRaw: vi.fn(
+        async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const sql = strings.join('?');
+          if (sql.includes('FROM product_classfication WHERE is_del = 0')) {
+            return classifications
+              .filter((c) => !c.is_del)
+              .sort((a, b) => a.id - b.id)
+              .map((c) => ({ id: c.id, parent_id: c.parent_id }));
+          }
+          if (sql.includes('FROM product_classfication WHERE id =')) {
+            const targetId = Number(values[0]);
+            const found = classifications.find(
+              (c) => c.id === targetId && !c.is_del,
+            );
+            return found ? [{ id: found.id }] : [];
+          }
+          if (sql.includes('FROM product_info WHERE id =')) {
+            const targetId = Number(values[0]);
+            const found = products.find((p) => p.id === targetId && !p.is_del);
+            return found ? [{ id: found.id }] : [];
+          }
+          return [];
+        },
+      ),
       user_info: {
         findFirst: vi.fn(
           async ({ where }: { where: { id?: number; is_del?: boolean } }) => {
@@ -779,14 +803,35 @@ describe('Product & Classification (e2e)', () => {
       [1],
     );
 
-    // 价格区间倒置、非法路由 ID、32 位 int 上界与超界页码 -> 400
+    // 价格区间倒置、超精度科学计数法价格、非法非整数路由 ID（1e1/0x10/1.0/01）、32 位 int 上界与超界页码 -> 400
     await request(app.getHttpServer())
       .get('/products?min_price=500&max_price=100')
       .expect(400);
-    await request(app.getHttpServer()).get('/products/0').expect(400);
-    await request(app.getHttpServer()).get('/products/3000000000').expect(400);
+    await request(app.getHttpServer())
+      .get('/products?min_price=0.0000001')
+      .expect(400);
+    for (const badId of ['0', '1e1', '0x10', '1.0', '01', '3000000000']) {
+      await request(app.getHttpServer()).get(`/products/${badId}`).expect(400);
+      await request(app.getHttpServer())
+        .delete(`/products/${badId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(400);
+    }
     await request(app.getHttpServer())
       .get('/products?page=300000000')
+      .expect(400);
+
+    // 超精度价格 0.0000001 创建/更新返回 400 而非 500
+    await request(app.getHttpServer())
+      .post('/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        product_name: '超精度价格商品',
+        product_size: 'M',
+        product_price: 0.0000001,
+        product_detail: '详情',
+        classification_id: 7,
+      })
       .expect(400);
 
     // 无效 body classification_id 与不安全 photo_urls -> 400
@@ -950,6 +995,11 @@ describe('Product & Classification (e2e)', () => {
 
     expect(res.body.paths['/products']).toBeDefined();
     expect(res.body.paths['/products/{id}']).toBeDefined();
+    expect(res.body.paths['/products/{id}'].get.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'id', in: 'path', required: true }),
+      ]),
+    );
     expect(res.body.paths['/products/{id}/photos']).toBeDefined();
     expect(res.body.paths['/classifications']).toBeDefined();
     expect(res.body.paths['/classifications/tree']).toBeDefined();

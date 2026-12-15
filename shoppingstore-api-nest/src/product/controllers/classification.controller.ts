@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Param,
   Patch,
   Post,
   Query,
@@ -17,6 +16,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -24,7 +24,7 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator.js';
 import { Permissions } from '../../auth/decorators/permissions.decorator.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../../auth/types/auth-user.interface.js';
-import { ParsePositiveIntPipe } from '../../common/pipes/parse-positive-int.pipe.js';
+import { PositiveIntParam } from '../../common/decorators/positive-int-param.decorator.js';
 import {
   ClassificationItemDto,
   ClassificationPageResponseDto,
@@ -62,12 +62,11 @@ export class ClassificationController {
 
   @Public()
   @Get(':id')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品分类正整数 ID' })
   @ApiOperation({ summary: '查询单个商品分类详情' })
   @ApiOkResponse({ type: ClassificationItemDto })
   @ApiNotFoundResponse({ description: '商品分类不存在' })
-  findById(
-    @Param('id', ParsePositiveIntPipe) id: number,
-  ): Promise<ClassificationItemDto> {
+  findById(@PositiveIntParam('id') id: number): Promise<ClassificationItemDto> {
     return this.classificationService.findById(id);
   }
 
@@ -89,6 +88,7 @@ export class ClassificationController {
   @Patch(':id')
   @ApiBearerAuth()
   @Permissions('productClassfication:update')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品分类正整数 ID' })
   @ApiOperation({ summary: '更新商品分类（含父级调整与防环校验）' })
   @ApiOkResponse({ type: ClassificationItemDto })
   @ApiBadRequestResponse({
@@ -100,7 +100,7 @@ export class ClassificationController {
     description: '缺少 productClassfication:update 权限',
   })
   update(
-    @Param('id', ParsePositiveIntPipe) id: number,
+    @PositiveIntParam('id') id: number,
     @Body() dto: UpdateClassificationDto,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<ClassificationItemDto> {
@@ -110,6 +110,7 @@ export class ClassificationController {
   @Delete(':id')
   @ApiBearerAuth()
   @Permissions('productClassfication:deleteById')
+  @ApiParam({ name: 'id', type: 'integer', description: '商品分类正整数 ID' })
   @ApiOperation({ summary: '软删除商品分类（存在子分类或关联商品时拒绝）' })
   @ApiOkResponse({ type: DeleteClassificationResponseDto })
   @ApiNotFoundResponse({ description: '商品分类不存在' })
@@ -119,7 +120,7 @@ export class ClassificationController {
     description: '缺少 productClassfication:deleteById 权限',
   })
   remove(
-    @Param('id', ParsePositiveIntPipe) id: number,
+    @PositiveIntParam('id') id: number,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<DeleteClassificationResponseDto> {
     return this.classificationService.remove(id, user.userId);

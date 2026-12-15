@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -105,6 +106,43 @@ export class ClassificationRepository {
     },
   ): Promise<ClassificationRecord | null> {
     return this.prisma.$transaction(async (tx) => {
+      if (data.parent_id !== undefined && data.parent_id !== null) {
+        if (data.parent_id === id) {
+          throw new BadRequestException('不能将分类设置为自身或子分类的下级');
+        }
+
+        // 在事务内锁定有效分类行读取最新已提交父级关系，防止并发修改形成循环（如 1->2 与 2->1 写偏斜）
+        const activeRows = await tx.$queryRaw<
+          Array<{ id: number; parent_id: number | null }>
+        >`SELECT id, parent_id FROM product_classfication WHERE is_del = 0 ORDER BY id ASC FOR UPDATE`;
+
+        const parentMap = new Map<number, number | null>(
+          activeRows.map((row) => [
+            Number(row.id),
+            row.parent_id === null || Number(row.parent_id) === 0
+              ? null
+              : Number(row.parent_id),
+          ]),
+        );
+
+        if (!parentMap.has(id)) {
+          return null;
+        }
+        if (!parentMap.has(data.parent_id)) {
+          throw new BadRequestException('父分类不存在');
+        }
+
+        let cursor: number | null | undefined = data.parent_id;
+        const visited = new Set<number>([id]);
+        while (cursor !== null && cursor !== undefined) {
+          if (visited.has(cursor)) {
+            throw new BadRequestException('不能将分类设置为自身或子分类的下级');
+          }
+          visited.add(cursor);
+          cursor = parentMap.get(cursor);
+        }
+      }
+
       const result = await tx.product_classfication.updateMany({
         where: { id, is_del: false },
         data,
@@ -121,11 +159,11 @@ export class ClassificationRepository {
 
   softDeleteIfUnused(id: number, deletedBy: number): Promise<void> {
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.product_classfication.findFirst({
-        where: { id, is_del: false },
-        select: { id: true },
-      });
-      if (!existing) {
+      // 行级锁防止并发挂接子分类/修改父级绕过依赖校验
+      const locked = await tx.$queryRaw<
+        Array<{ id: number }>
+      >`SELECT id FROM product_classfication WHERE id = ${id} AND is_del = 0 FOR UPDATE`;
+      if (locked.length === 0) {
         throw new NotFoundException('商品分类不存在');
       }
 

@@ -14,6 +14,7 @@ import {
   MAX_MYSQL_INT,
   trimString,
 } from '../../common/utils/normalize-query.js';
+import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-places.validator.js';
 
 export class UpdateProductDto {
   @ApiPropertyOptional({ example: '三只松鼠坚果礼盒升级版', maxLength: 255 })
@@ -39,7 +40,8 @@ export class UpdateProductDto {
     description: '商品价格（最多 2 位小数）',
   })
   @ValidateIf((_, value: unknown) => value !== undefined)
-  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsMaxDecimalPlaces(2)
   @Min(0)
   @Max(99999999.99)
   product_price?: number;
