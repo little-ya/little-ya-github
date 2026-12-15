@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readStorageConfig, type StorageConfig } from './storage-config.js';
 import type {
@@ -23,6 +23,7 @@ export type LocalFileWriter = (filePath: string, data: Buffer) => Promise<void>;
  */
 @Injectable()
 export class LocalStorageService implements StorageService {
+  private readonly logger = new Logger(LocalStorageService.name);
   private readonly storageConfig: StorageConfig;
   private readonly writeFileFn: LocalFileWriter;
 
@@ -55,7 +56,13 @@ export class LocalStorageService implements StorageService {
       await this.writeFileFn(fullPath, input.buffer);
     } catch (error) {
       // 磁盘写满或写入中断时主动清理可能残留的半截文件，且不掩盖原始 I/O 异常
-      await unlink(fullPath).catch(() => undefined);
+      try {
+        await this.delete(key);
+      } catch (cleanupError) {
+        this.logger.warn(
+          `写入失败后清理残留文件失败 (${key}): ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+        );
+      }
       throw error;
     }
 

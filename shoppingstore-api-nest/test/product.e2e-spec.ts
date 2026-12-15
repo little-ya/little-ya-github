@@ -335,22 +335,22 @@ describe('Product & Classification (e2e)', () => {
             take?: number;
           }) => {
             const matched = products.filter((p) => matchProduct(p, where));
-            const primary = orderBy?.[0];
-            if (primary) {
-              const [field, dir] = Object.entries(primary)[0];
-              const factor = dir === 'asc' ? 1 : -1;
-              matched.sort((a, b) => {
-                if (field === 'product_price') {
-                  return (a.product_price - b.product_price) * factor;
+            const sorts =
+              orderBy?.flatMap((order) => Object.entries(order)) ?? [];
+            matched.sort((a, b) => {
+              for (const [field, direction] of sorts) {
+                if (
+                  field !== 'id' &&
+                  field !== 'product_price' &&
+                  field !== 'create_at'
+                ) {
+                  throw new Error(`Unsupported product sort field: ${field}`);
                 }
-                if (field === 'create_at') {
-                  return (
-                    (a.create_at.getTime() - b.create_at.getTime()) * factor
-                  );
-                }
-                return (a.id - b.id) * factor;
-              });
-            }
+                const diff = Number(a[field]) - Number(b[field]);
+                if (diff !== 0) return direction === 'asc' ? diff : -diff;
+              }
+              return 0;
+            });
             const sliced =
               take === undefined
                 ? matched.slice(skip)
@@ -663,6 +663,21 @@ describe('Product & Classification (e2e)', () => {
     }
   });
 
+  it('keeps classifications unchanged when anonymous or read-only users patch or delete', async () => {
+    const server = request(app.getHttpServer());
+    const url = '/classifications/7';
+    const patch = () => server.patch(url).send({ product_type: '改名' });
+    await patch().expect(401);
+    await patch().set('Authorization', `Bearer ${viewerToken}`).expect(403);
+    await server.delete(url).expect(401);
+    await server
+      .delete(url)
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .expect(403);
+    const result = await server.get(url).expect(200);
+    expect(result.body.data.product_type).toBe('零食');
+  });
+
   it('serves public classification tree, pagination, detail, and enforces write RBAC + cycle/conflict checks', async () => {
     const treeRes = await request(app.getHttpServer())
       .get('/classifications/tree')
@@ -794,6 +809,56 @@ describe('Product & Classification (e2e)', () => {
       });
   });
 
+  it('applies keyword and inclusive price filters before sorting and paginating', async () => {
+    const server = request(app.getHttpServer());
+    for (const [name, detail, price] of [
+      ['组合装', '混合坚果', 10],
+      ['坚果礼盒', '大份', 20],
+      ['坚果小盒', '小份', 10],
+      ['坚果小袋', '小份', 9.99],
+      ['坚果大袋', '加量', 20.01],
+      ['水果礼盒', '中份', 15],
+    ] as const) {
+      await server
+        .post('/products')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          product_name: name,
+          product_detail: detail,
+          product_size: '一份',
+          product_price: price,
+          classification_id: 7,
+        })
+        .expect(201);
+    }
+
+    const query = {
+      keyword: '坚果',
+      min_price: 10,
+      max_price: 20,
+      sort_by: 'product_price',
+      sort_order: 'asc',
+      pageSize: 1,
+    };
+    for (const [page, product_name] of [
+      [1, '坚果小盒'],
+      [2, '组合装'],
+      [3, '坚果礼盒'],
+    ] as const) {
+      const res = await server
+        .get('/products')
+        .query({ ...query, page })
+        .expect(200);
+      expect(res.body.data).toMatchObject({
+        items: [{ product_name }],
+        total: 3,
+        totalPages: 3,
+        page,
+        pageSize: 1,
+      });
+    }
+  });
+
   it('handles product CRUD, subtree search, blank query params, and legacy soft-deleted classification safely', async () => {
     // 历史商品 #15 引用已软删分类 #9：返回 classification: null
     const legacyRes = await request(app.getHttpServer())
@@ -824,7 +889,15 @@ describe('Product & Classification (e2e)', () => {
     await request(app.getHttpServer())
       .get('/products?min_price=0.0000001')
       .expect(400);
-    for (const badId of ['0', '1e1', '0x10', '1.0', '01', '3000000000']) {
+    for (const badId of [
+      '0',
+      '1e1',
+      '0x10',
+      '1.0',
+      '1.0000000000000001',
+      '01',
+      '3000000000',
+    ]) {
       await request(app.getHttpServer()).get(`/products/${badId}`).expect(400);
       await request(app.getHttpServer())
         .delete(`/products/${badId}`)
@@ -848,6 +921,12 @@ describe('Product & Classification (e2e)', () => {
       })
       .expect(400);
 
+    await request(app.getHttpServer())
+      .patch('/products/1')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ product_price: 1e-7 })
+      .expect(400);
+
     // 无效 body classification_id 与不安全 photo_urls -> 400
     await request(app.getHttpServer())
       .post('/products')
@@ -868,6 +947,10 @@ describe('Product & Classification (e2e)', () => {
       '/uploads/../secret.png',
       '/uploads/a\\b.png',
       'https:///',
+      'https:///images/foo.png',
+      'https://#',
+      'https://host:bad/image.png',
+      '/%2Fevil.example/a.png',
       'http://:80',
       'http://user:pass@example.com/a.png',
     ]) {
@@ -970,6 +1053,15 @@ describe('Product & Classification (e2e)', () => {
       .attach('files', Buffer.from('not really a jpeg'), {
         filename: 'fake.jpg',
         contentType: 'image/jpeg',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/products/1/photos')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('files', Buffer.from([0xff, 0xd8, 0xff, 0xe0]), {
+        filename: 'alias.jpg',
+        contentType: 'image/jpg',
       })
       .expect(400);
 

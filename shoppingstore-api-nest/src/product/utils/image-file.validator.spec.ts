@@ -24,6 +24,12 @@ describe('validateImageFile', () => {
     ).toEqual({ extension: 'webp', mimeType: 'image/webp' });
   });
 
+  it('rejects the undeclared image/jpg alias even for JPEG bytes', () => {
+    expect(() =>
+      validateImageFile({ buffer: JPEG_BYTES, mimetype: 'image/jpg' }),
+    ).toThrow(BadRequestException);
+  });
+
   it('rejects empty buffers, spoofed extensions, SVG/HTML, and mismatched MIME vs magic bytes', () => {
     expect(() =>
       validateImageFile({ buffer: Buffer.alloc(0), mimetype: 'image/png' }),

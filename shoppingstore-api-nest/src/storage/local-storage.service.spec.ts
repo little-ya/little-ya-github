@@ -1,6 +1,14 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { LocalStorageService } from './local-storage.service.js';
 
@@ -65,6 +73,31 @@ describe('LocalStorageService', () => {
     for (const month of monthDirs) {
       const remaining = await readdir(path.join(productsDir, month));
       expect(remaining).toEqual([]);
+    }
+  });
+
+  it('warns if partial file cleanup fails and preserves the original error', async () => {
+    const original = new Error('write failed');
+    const failingService = new LocalStorageService(config, async (filePath) => {
+      // 用同名目录触发真实的 unlink 失败，不依赖运行用户的文件权限。
+      await mkdir(filePath);
+      throw original;
+    });
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      await expect(
+        failingService.save({
+          buffer: Buffer.from('data'),
+          extension: 'png',
+          mimeType: 'image/png',
+          folder: 'products',
+        }),
+      ).rejects.toBe(original);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('products/'));
+    } finally {
+      warn.mockRestore();
     }
   });
 

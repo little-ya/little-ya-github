@@ -11,7 +11,8 @@ export function isSafePhotoUrl(value: unknown): boolean {
     return false;
   }
 
-  if (/^https?:\/\//i.test(value)) {
+  // URL 会把 https:///images/a.png 自动补成以 images 为主机名的地址。
+  if (/^https?:\/\/[^/]/i.test(value)) {
     let parsed: URL;
     try {
       parsed = new URL(value);
@@ -50,6 +51,7 @@ export function isSafePhotoUrl(value: unknown): boolean {
   }
 
   if (
+    decodedPath.startsWith('//') ||
     CONTROL_OR_WHITESPACE_PATTERN.test(decodedPath) ||
     decodedPath.includes('\\')
   ) {

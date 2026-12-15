@@ -61,10 +61,7 @@ export function validateImageFile(file: ImageFileInput): ValidatedImageFile {
   }
 
   const declaredMime = (file.mimetype ?? '').toLowerCase();
-  const normalizedMime =
-    declaredMime === 'image/jpg' ? 'image/jpeg' : declaredMime;
-
-  if (normalizedMime !== detected.mimeType) {
+  if (declaredMime !== detected.mimeType) {
     throw new BadRequestException('图片 MIME 类型与文件真实格式不匹配');
   }
 
