@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConfigService } from '@nestjs/config';
@@ -6,11 +6,12 @@ import { LocalStorageService } from './local-storage.service.js';
 
 describe('LocalStorageService', () => {
   let tempDir: string;
+  let config: ConfigService;
   let service: LocalStorageService;
 
   beforeEach(async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'nest-local-storage-'));
-    const config = {
+    config = {
       get: vi.fn((key: string) => {
         if (key === 'UPLOAD_DIR') return tempDir;
         if (key === 'UPLOAD_PUBLIC_PREFIX') return '/uploads';
@@ -38,6 +39,33 @@ describe('LocalStorageService', () => {
 
     const written = await readFile(path.join(tempDir, saved.key));
     expect(written.equals(payload)).toBe(true);
+  });
+
+  it('removes partially written file when disk write fails (e.g. ENOSPC)', async () => {
+    const failingService = new LocalStorageService(config, async (filePath) => {
+      // 模拟磁盘写满前已创建并写入部分字节，随后抛出 ENOSPC
+      await writeFile(filePath, Buffer.from('partial'));
+      const err = Object.assign(new Error('ENOSPC: no space left on device'), {
+        code: 'ENOSPC',
+      });
+      throw err;
+    });
+
+    await expect(
+      failingService.save({
+        buffer: Buffer.from('full-image-data'),
+        extension: 'png',
+        mimeType: 'image/png',
+        folder: 'products',
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+
+    const productsDir = path.join(tempDir, 'products');
+    const monthDirs = await readdir(productsDir);
+    for (const month of monthDirs) {
+      const remaining = await readdir(path.join(productsDir, month));
+      expect(remaining).toEqual([]);
+    }
   });
 
   it('deletes saved files and ignores missing files idempotently', async () => {

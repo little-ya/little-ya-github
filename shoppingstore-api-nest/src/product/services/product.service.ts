@@ -131,13 +131,6 @@ export class ProductService {
   }
 
   async create(dto: CreateProductDto, userId: number): Promise<ProductItemDto> {
-    const classification = await this.classificationRepository.findActiveById(
-      dto.classification_id,
-    );
-    if (!classification) {
-      throw new BadRequestException('商品分类不存在');
-    }
-
     const created = await this.productRepository.createWithPhotos({
       product_name: dto.product_name,
       product_size: dto.product_size,
@@ -164,20 +157,6 @@ export class ProductService {
       dto.classification_id !== undefined;
     if (!hasField) {
       throw new BadRequestException('请至少提供一个待更新字段');
-    }
-
-    const existing = await this.productRepository.findActiveById(id);
-    if (!existing) {
-      throw new NotFoundException('商品不存在');
-    }
-
-    if (dto.classification_id !== undefined) {
-      const classification = await this.classificationRepository.findActiveById(
-        dto.classification_id,
-      );
-      if (!classification) {
-        throw new BadRequestException('商品分类不存在');
-      }
     }
 
     const updated = await this.productRepository.updateActive(id, {

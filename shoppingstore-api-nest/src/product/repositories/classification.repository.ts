@@ -83,16 +83,41 @@ export class ClassificationRepository {
     sort: number;
     created_by: number;
   }): Promise<ClassificationRecord> {
-    return this.prisma.product_classfication.create({
-      data: {
-        product_type: data.product_type,
-        parent_id: data.parent_id,
-        sort: data.sort,
-        create_at: new Date(),
-        is_del: false,
-        created_by: data.created_by,
-      },
-      select: CLASSIFICATION_SELECT,
+    if (data.parent_id === null) {
+      return this.prisma.product_classfication.create({
+        data: {
+          product_type: data.product_type,
+          parent_id: null,
+          sort: data.sort,
+          create_at: new Date(),
+          is_del: false,
+          created_by: data.created_by,
+        },
+        select: CLASSIFICATION_SELECT,
+      });
+    }
+
+    const parentId = data.parent_id;
+    return this.prisma.$transaction(async (tx) => {
+      // 事务内以 FOR SHARE 锁定父分类，与并发 softDeleteIfUnused 的 FOR UPDATE 互斥
+      const lockedParent = await tx.$queryRaw<
+        Array<{ id: number }>
+      >`SELECT id FROM product_classfication WHERE id = ${parentId} AND is_del = 0 FOR SHARE`;
+      if (lockedParent.length === 0) {
+        throw new BadRequestException('父分类不存在');
+      }
+
+      return tx.product_classfication.create({
+        data: {
+          product_type: data.product_type,
+          parent_id: parentId,
+          sort: data.sort,
+          create_at: new Date(),
+          is_del: false,
+          created_by: data.created_by,
+        },
+        select: CLASSIFICATION_SELECT,
+      });
     });
   }
 
@@ -107,10 +132,6 @@ export class ClassificationRepository {
   ): Promise<ClassificationRecord | null> {
     return this.prisma.$transaction(async (tx) => {
       if (data.parent_id !== undefined && data.parent_id !== null) {
-        if (data.parent_id === id) {
-          throw new BadRequestException('不能将分类设置为自身或子分类的下级');
-        }
-
         // 在事务内锁定有效分类行读取最新已提交父级关系，防止并发修改形成循环（如 1->2 与 2->1 写偏斜）
         const activeRows = await tx.$queryRaw<
           Array<{ id: number; parent_id: number | null }>
@@ -125,8 +146,12 @@ export class ClassificationRepository {
           ]),
         );
 
+        // 先校验目标分类存在性（不存在返回 null -> 404），再校验自引用与父级防环（400）
         if (!parentMap.has(id)) {
           return null;
+        }
+        if (data.parent_id === id) {
+          throw new BadRequestException('不能将分类设置为自身或子分类的下级');
         }
         if (!parentMap.has(data.parent_id)) {
           throw new BadRequestException('父分类不存在');
@@ -159,7 +184,7 @@ export class ClassificationRepository {
 
   softDeleteIfUnused(id: number, deletedBy: number): Promise<void> {
     return this.prisma.$transaction(async (tx) => {
-      // 行级锁防止并发挂接子分类/修改父级绕过依赖校验
+      // 行级锁防止并发挂接子分类/商品或修改父级绕过依赖校验
       const locked = await tx.$queryRaw<
         Array<{ id: number }>
       >`SELECT id FROM product_classfication WHERE id = ${id} AND is_del = 0 FOR UPDATE`;

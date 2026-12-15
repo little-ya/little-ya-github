@@ -752,6 +752,20 @@ describe('Product & Classification (e2e)', () => {
       sort: 5,
     });
 
+    // 不存在分类的 PATCH 即使 parent_id === id 也应返回 404 而非 400
+    await request(app.getHttpServer())
+      .patch('/classifications/999')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ parent_id: 999 })
+      .expect(404);
+
+    // 自引用 400 & 成环 400
+    await request(app.getHttpServer())
+      .patch('/classifications/1')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ parent_id: 1 })
+      .expect(400);
+
     await request(app.getHttpServer())
       .patch('/classifications/1')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -851,6 +865,11 @@ describe('Product & Classification (e2e)', () => {
       '//evil.example/x.png',
       '/\\evil.example/x.png',
       '/',
+      '/uploads/../secret.png',
+      '/uploads/a\\b.png',
+      'https:///',
+      'http://:80',
+      'http://user:pass@example.com/a.png',
     ]) {
       await request(app.getHttpServer())
         .post('/products')

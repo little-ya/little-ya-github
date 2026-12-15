@@ -149,12 +149,14 @@ describe('ProductService', () => {
     );
   });
 
-  it('rejects min_price > max_price and invalid body classification_id with 400', async () => {
+  it('rejects min_price > max_price, propagates transactional classification 400, and rejects empty PATCH', async () => {
     await expect(
       service.findPage({ min_price: 200, max_price: 100 }),
     ).rejects.toThrow(BadRequestException);
 
-    classificationRepo.findActiveById.mockResolvedValueOnce(null);
+    productRepo.createWithPhotos.mockRejectedValueOnce(
+      new BadRequestException('商品分类不存在'),
+    );
     await expect(
       service.create(
         {

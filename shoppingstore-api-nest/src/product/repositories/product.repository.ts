@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { ProductSortField, SortOrder } from '../dto/query-product.dto.js';
@@ -139,6 +143,14 @@ export class ProductRepository {
     const photoUrls = data.photo_urls ?? [];
 
     return this.prisma.$transaction(async (tx) => {
+      // 事务内以 FOR SHARE 锁定有效分类，防止与并发 softDeleteIfUnused 竞态写入已软删分类
+      const lockedClassification = await tx.$queryRaw<
+        Array<{ id: number }>
+      >`SELECT id FROM product_classfication WHERE id = ${data.classfication_id} AND is_del = 0 FOR SHARE`;
+      if (lockedClassification.length === 0) {
+        throw new BadRequestException('商品分类不存在');
+      }
+
       const created = await tx.product_info.create({
         data: {
           product_name: data.product_name,
@@ -181,6 +193,23 @@ export class ProductRepository {
     },
   ): Promise<ProductRecord | null> {
     return this.prisma.$transaction(async (tx) => {
+      // 按固定锁序（product_info -> product_classfication）先锁目标商品（不存在返回 null -> 404），再锁目标分类
+      const lockedProduct = await tx.$queryRaw<
+        Array<{ id: number }>
+      >`SELECT id FROM product_info WHERE id = ${id} AND is_del = 0 FOR UPDATE`;
+      if (lockedProduct.length === 0) {
+        return null;
+      }
+
+      if (data.classfication_id !== undefined) {
+        const lockedClassification = await tx.$queryRaw<
+          Array<{ id: number }>
+        >`SELECT id FROM product_classfication WHERE id = ${data.classfication_id} AND is_del = 0 FOR SHARE`;
+        if (lockedClassification.length === 0) {
+          throw new BadRequestException('商品分类不存在');
+        }
+      }
+
       const result = await tx.product_info.updateMany({
         where: { id, is_del: false },
         data,

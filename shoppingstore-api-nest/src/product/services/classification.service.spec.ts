@@ -56,21 +56,22 @@ describe('ClassificationService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('validates parent_id exists when creating a child classification', async () => {
-    repo.findActiveById.mockResolvedValueOnce(null);
+  it('delegates parent_id validation to transactional repository.create', async () => {
+    repo.create.mockRejectedValueOnce(new BadRequestException('父分类不存在'));
 
     await expect(
       service.create({ product_type: '手机', parent_id: 999 }, 1),
     ).rejects.toThrow(BadRequestException);
-    expect(repo.create).not.toHaveBeenCalled();
   });
 
-  it('rejects empty PATCH payload and self-parenting before touching repository', async () => {
+  it('rejects empty PATCH payload before touching repository and preserves 404 when parent_id === id on missing target', async () => {
     await expect(service.update(1, {}, 1)).rejects.toThrow(BadRequestException);
-    await expect(service.update(1, { parent_id: 1 }, 1)).rejects.toThrow(
-      BadRequestException,
-    );
     expect(repo.updateActive).not.toHaveBeenCalled();
+
+    repo.updateActive.mockResolvedValueOnce(null);
+    await expect(service.update(999, { parent_id: 999 }, 1)).rejects.toThrow(
+      NotFoundException,
+    );
   });
 
   it('propagates transactional hierarchy validation errors and 409 Conflict from repository', async () => {

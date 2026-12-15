@@ -7,7 +7,6 @@ import {
   IsNotEmpty,
   IsNumber,
   IsString,
-  Matches,
   Max,
   MaxLength,
   Min,
@@ -18,11 +17,9 @@ import {
   trimString,
 } from '../../common/utils/normalize-query.js';
 import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-places.validator.js';
+import { IsSafePhotoUrl } from '../../common/validators/is-safe-photo-url.validator.js';
 
 export const MAX_PRODUCT_PHOTOS = 9;
-// 拒绝空串、单独 "/"、协议相对路径 "//" 或 "/\" 以及控制字符
-const SAFE_PHOTO_URL_PATTERN =
-  /^(?:\/(?![/\\])[^\s\p{Cc}]+|https?:\/\/[^\s\p{Cc}]+)$/u;
 
 export class CreateProductDto {
   @ApiProperty({ example: '三只松鼠坚果大礼包', maxLength: 255 })
@@ -80,9 +77,6 @@ export class CreateProductDto {
   @ArrayMaxSize(MAX_PRODUCT_PHOTOS)
   @IsString({ each: true })
   @MaxLength(255, { each: true })
-  @Matches(SAFE_PHOTO_URL_PATTERN, {
-    each: true,
-    message: '图片地址必须为非空站内相对路径或 http/https 链接',
-  })
+  @IsSafePhotoUrl({ each: true })
   photo_urls?: string[];
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readStorageConfig, type StorageConfig } from './storage-config.js';
 import type {
@@ -13,6 +13,9 @@ import type {
 const SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const SAFE_EXT_PATTERN = /^[a-z0-9]{2,8}$/;
 
+export const LOCAL_FILE_WRITER = Symbol('LOCAL_FILE_WRITER');
+export type LocalFileWriter = (filePath: string, data: Buffer) => Promise<void>;
+
 /**
  * 本地磁盘存储实现。
  * TODO(minio): 第 6 周引入 Docker Compose 时新增 S3StorageService 对接 MinIO，
@@ -21,9 +24,17 @@ const SAFE_EXT_PATTERN = /^[a-z0-9]{2,8}$/;
 @Injectable()
 export class LocalStorageService implements StorageService {
   private readonly storageConfig: StorageConfig;
+  private readonly writeFileFn: LocalFileWriter;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    @Optional()
+    @Inject(LOCAL_FILE_WRITER)
+    writeFileFn?: LocalFileWriter,
+  ) {
     this.storageConfig = readStorageConfig(config);
+    this.writeFileFn =
+      writeFileFn ?? ((filePath, data) => writeFile(filePath, data));
   }
 
   async save(input: StorageSaveInput): Promise<StoredFile> {
@@ -40,7 +51,13 @@ export class LocalStorageService implements StorageService {
     const fullPath = this.resolveSafePath(key);
 
     await mkdir(path.dirname(fullPath), { recursive: true });
-    await writeFile(fullPath, input.buffer);
+    try {
+      await this.writeFileFn(fullPath, input.buffer);
+    } catch (error) {
+      // 磁盘写满或写入中断时主动清理可能残留的半截文件，且不掩盖原始 I/O 异常
+      await unlink(fullPath).catch(() => undefined);
+      throw error;
+    }
 
     return {
       key,

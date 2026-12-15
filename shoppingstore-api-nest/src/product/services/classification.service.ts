@@ -91,17 +91,9 @@ export class ClassificationService {
     dto: CreateClassificationDto,
     userId: number,
   ): Promise<ClassificationItemDto> {
-    const parentId = dto.parent_id ?? null;
-    if (parentId !== null) {
-      const parent = await this.repository.findActiveById(parentId);
-      if (!parent) {
-        throw new BadRequestException('父分类不存在');
-      }
-    }
-
     const created = await this.repository.create({
       product_type: dto.product_type,
-      parent_id: parentId,
+      parent_id: dto.parent_id ?? null,
       sort: dto.sort ?? 0,
       created_by: userId,
     });
@@ -119,10 +111,6 @@ export class ClassificationService {
       dto.sort !== undefined;
     if (!hasField) {
       throw new BadRequestException('请至少提供一个待更新字段');
-    }
-
-    if (dto.parent_id !== undefined && dto.parent_id === id) {
-      throw new BadRequestException('不能将分类设置为自身或子分类的下级');
     }
 
     const updated = await this.repository.updateActive(id, {
