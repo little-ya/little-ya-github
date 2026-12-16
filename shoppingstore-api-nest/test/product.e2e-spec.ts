@@ -182,13 +182,16 @@ describe('Product & Classification (e2e)', () => {
       return inner.replaceAll(/\\([%_\\])/g, '$1').toLowerCase();
     };
 
-    const runFulltextMockQuery = (sql: string, values: unknown[]) => {
+    const runProductSearchSqlMock = (sql: string, values: unknown[]) => {
       let idx = 0;
-      const booleanQuery = String(values[idx++]);
-      const requiredTerms = Array.from(
-        booleanQuery.matchAll(/\+"([^"]+)"/g),
-        (match) => match[1].toLowerCase(),
-      );
+      let requiredTerms: string[] = [];
+      if (sql.includes('MATCH(p.product_name, p.product_detail, p.product_size)')) {
+        const booleanQuery = String(values[idx++]);
+        requiredTerms = Array.from(
+          booleanQuery.matchAll(/\+"([^"]+)"/g),
+          (match) => match[1].toLowerCase(),
+        );
+      }
 
       let keywordTerm: string | undefined;
       if (sql.includes('p.product_detail LIKE ?')) {
@@ -313,8 +316,11 @@ describe('Product & Classification (e2e)', () => {
             : stringsOrSql.join('?');
           const params = isSqlObject ? stringsOrSql.values : values;
 
-          if (sql.includes('MATCH(p.product_name, p.product_detail, p.product_size)')) {
-            return runFulltextMockQuery(sql, params);
+          if (
+            sql.startsWith('SELECT COUNT(*) AS total FROM product_info p WHERE') ||
+            sql.startsWith('SELECT p.id FROM product_info p WHERE')
+          ) {
+            return runProductSearchSqlMock(sql, params);
           }
           if (sql.includes('FROM product_classfication WHERE is_del = 0')) {
             return classifications
@@ -1023,7 +1029,8 @@ describe('Product & Classification (e2e)', () => {
       stopwordFallbackRes.body.data.items.map((item: { id: number }) => item.id),
     ).toContain(macProduct.body.data.id);
 
-    // 含 BOOLEAN MODE 符号的关键词（24*40）通过安全分词命中 FULLTEXT 并精确复核
+    // 含 BOOLEAN MODE 符号的关键词（24*40）通过安全分词命中 FULLTEXT 并精确复核；
+    // 字面通配符（24_40 / _ / 坚果%）统一按字面子串匹配，不发生通配符扩展
     const operatorCharRes = await server
       .get('/products')
       .query({ keyword: '24*40' })
@@ -1031,6 +1038,24 @@ describe('Product & Classification (e2e)', () => {
     expect(
       operatorCharRes.body.data.items.map((item: { id: number }) => item.id),
     ).toEqual([macProduct.body.data.id]);
+
+    const literalUnderscoreRes = await server
+      .get('/products')
+      .query({ keyword: '24_40' })
+      .expect(200);
+    expect(literalUnderscoreRes.body.data.total).toBe(0);
+
+    const singleWildcardRes = await server
+      .get('/products')
+      .query({ keyword: '_' })
+      .expect(200);
+    expect(singleWildcardRes.body.data.total).toBe(0);
+
+    const literalPercentRes = await server
+      .get('/products')
+      .query({ keyword: '坚果%' })
+      .expect(200);
+    expect(literalPercentRes.body.data.total).toBe(0);
   });
 
   it('handles product CRUD, subtree search, blank query params, and legacy soft-deleted classification safely', async () => {

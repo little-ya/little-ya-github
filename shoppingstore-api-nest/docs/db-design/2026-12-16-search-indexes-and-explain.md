@@ -21,7 +21,7 @@
 |---|---|---|---|
 | 2026-12-16 | 10 万行隔离压测（MySQL 26.10.0，`ngram_token_size = 2`） | `docs/tools/bench-product-indexes.sql` | 5 组查询加索引前后 `EXPLAIN` / `EXPLAIN ANALYZE` 实测完成，临时库已清理 |
 | 2026-12-16 | Phase 5 搜索与筛选索引迁移 | `prisma/sql/phase5-search-indexes.sql` + `phase5-search-indexes-verify.sql` | 6 个索引校验全通过，`prisma db pull` 同步 18 张表 |
-| 2026-12-16 | `ProductRepository.findPage` 升级为 `FULLTEXT ngram` 预筛 + `LIKE` 复核/回退 | `src/product/utils/ngram-search.ts`、`src/product/repositories/product.repository.ts` | 实库 MySQL 验证通过；build / lint / 87 单测 / 21 E2E 全部通过 |
+| 2026-12-16 | `ProductRepository.findPage` 升级为 `FULLTEXT ngram` 预筛 + 统一字面 `LIKE` 与快照事务 | `src/product/utils/ngram-search.ts`、`src/product/repositories/product.repository.ts` | 实库 MySQL 验证通过（含并发限价、Unicode `xı`/`wın`、字面 `%`/`_` 与 MySQL 1191 降级）；build / lint / 单测 / E2E 全部通过 |
 
 ---
 
@@ -56,8 +56,10 @@ ALTER TABLE user_info
 ```
 
 - 纯新增索引，不改写任何行数据，不会触发 Phase 2 的 `update_at` 自动刷新。
-- **回滚**：可直接执行 `ALTER TABLE ... DROP INDEX ...` 删除上述 6 个索引，对业务数据零影响。
-- **Prisma 注意**：`prisma db pull` 会将 `ft_product_info_search` 拉取为 `@@fulltext([product_name, product_detail, product_size])`，但不会在 `schema.prisma` 中体现 MySQL 专属的 `WITH PARSER ngram` 子句；重建库时仍以 `prisma/sql/phase5-search-indexes.sql` 为准。
+- **回滚顺序（重要）**：
+  - 5 个 B+Tree 索引可直接执行 `ALTER TABLE ... DROP INDEX ...` 删除，不影响业务数据与查询正确性。
+  - `ft_product_info_search` 已被 `ProductRepository.findPage` 显式引用，**正式回滚必须先回滚应用代码（不再发起 `MATCH ... AGAINST`），再执行 `ALTER TABLE product_info DROP INDEX ft_product_info_search`**；同时应用层已针对 MySQL 错误 `1191`（缺失全文索引）内置告警与自动降级 `LIKE` 兜底，防止运维误删索引导致接口直接 500。
+- **Prisma 与校验注意**：`prisma db pull` 会将 `ft_product_info_search` 拉取为 `@@fulltext([product_name, product_detail, product_size])`，但不会在 `schema.prisma` 中体现 MySQL 专属的 `WITH PARSER ngram` 子句；重建库时必须执行 `prisma/sql/phase5-search-indexes.sql`，并通过 `prisma/sql/phase5-search-indexes-verify.sql` 的 2 字词中探针核对解析器确为 `ngram`（防止普通 `FULLTEXT` 索引混过检查）。
 
 ---
 
@@ -108,7 +110,7 @@ ALTER TABLE user_info
 
 1. **双端 `LIKE '%...%'` 不仅吃不到 B+Tree，还可能被低区分度前导列索引拖慢（Q1 实测 15.6 ms → 73.3 ms）**：
    - 当存在以低区分度列 `is_del` 为前导的联合索引且没有其他可下推条件时，优化器可能误选 `idx_product_info_del_cls_price (is_del = 0)` 做 95,000 次随机回表，反而比顺序全表扫描慢 4.7 倍。
-   - **对策（已落地）**：`ProductRepository.findPage` 已通过 [ngram-search.ts](../../src/product/utils/ngram-search.ts) 对 `keyword` 和 `product_name` 提取可索引 2-gram 词段；命中可索引词段时先用 `MATCH(product_name, product_detail, product_size) AGAINST(? IN BOOLEAN MODE)` 走 `ft_product_info_search` 缩小候选集，再叠加精确 `LIKE ... ESCAPE '\\'` 复核（避免跨列误匹配与符号差异）；当关键词长度 < 2 或全部 2-gram 均落入 InnoDB 默认停用词（如 `mac`、`win`、`air`、`in`）时自动回退 Prisma `LIKE`，保证零漏召回。
+   - **对策（已落地）**：`ProductRepository.findPage` 已通过 [ngram-search.ts](../../src/product/utils/ngram-search.ts) 仅对纯 ASCII 字母数字与 BMP 汉字词段提取可索引 2-gram，命中时用 `MATCH(product_name, product_detail, product_size) AGAINST(? IN BOOLEAN MODE)` 走 `ft_product_info_search` 缩小候选集，并统一叠加字面精确 `LIKE ... ESCAPE '\\'`（`FULLTEXT` 与回退路径一致转义 `%`/`_`/`\`）；当词段长度 < 2、全部 2-gram 落入 InnoDB 默认停用词（如 `mac`、`win`、`air`、`in`）或包含非 ASCII 拉丁/特殊 Unicode 字符（如无点 `ı`、重音 `é`、`½`）时自动回退精确 `LIKE`；计数、分页 ID 与水合读取包在同一个 `REPEATABLE READ` 事务快照中，避免并发更新导致筛选结果与返回字段失配。
 2. **前缀搜索与排序分页收益巨大（Q2 提速 59×、Q5 提速 760×）**：
    - `LIKE '前缀%'` 直接走 `idx_product_info_name` 范围扫描；
    - `idx_product_info_del_create_at (is_del, create_at, id)` 让 `ORDER BY create_at DESC, id DESC LIMIT 10` 直接倒序扫 10 条返回，彻底消灭排序开销。

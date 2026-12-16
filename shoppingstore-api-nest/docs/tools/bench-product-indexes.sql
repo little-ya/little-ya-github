@@ -1,13 +1,19 @@
 -- 10 万行商品表索引设计与 EXPLAIN / EXPLAIN ANALYZE 对比实验脚本
 -- 完全运行在独立临时库 shopping_store_bench，不修改、不污染业务库 shopping_store，末尾自动清理临时库。
 -- 执行方式：
---   mysql --protocol=SOCKET --table -u root -p < docs/tools/bench-product-indexes.sql > /tmp/bench-product-indexes.txt
+--   mysql --protocol=SOCKET --table --skip-force -u root -p < docs/tools/bench-product-indexes.sql > /tmp/bench-product-indexes.txt
 
 SELECT VERSION() AS mysql_version,
        @@ngram_token_size AS ngram_token_size,
        @@innodb_ft_min_token_size AS innodb_ft_min_token_size;
 
-DROP DATABASE IF EXISTS shopping_store_bench;
+-- 安全前置校验：若本机已存在同名库 shopping_store_bench 则立即报错中止，绝不误删已有数据
+SELECT COUNT(*) INTO @bench_db_exists
+FROM information_schema.SCHEMATA
+WHERE SCHEMA_NAME = 'shopping_store_bench';
+
+DO (SELECT 1 UNION ALL SELECT 1 WHERE @bench_db_exists > 0);
+
 CREATE DATABASE shopping_store_bench
   DEFAULT CHARACTER SET utf8mb4
   COLLATE utf8mb4_general_ci;

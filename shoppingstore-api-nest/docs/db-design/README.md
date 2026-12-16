@@ -85,8 +85,8 @@
 |---|---|
 | `product_info` 联合索引 `(is_del, classfication_id, product_price)`、`(is_del, create_at, id)`、`(product_name)` 与 ngram 全文索引 `ft_product_info_search` | 10 万行隔离压测通过（ngram 提速 140×、`create_at DESC` 分页提速 760×），业务库校验 4 个索引存在 |
 | `user_info` 索引 `(account, is_del)` 与 `(telephone)` | 业务库校验 2 个索引存在 |
-| `ProductRepository.findPage` 检索升级 | `keyword` / `product_name` ≥ 2 字走 `FULLTEXT ngram` 预筛 + 精确 `LIKE` 复核，1 字与 InnoDB 停用词自动回退 `LIKE`，已实库验证 |
-| Prisma 模型同步 | `db pull` 同步 18 张表；build / lint / 87 单测 / 21 E2E 全部通过 |
+| `ProductRepository.findPage` 检索升级 | 仅纯 ASCII/BMP 汉字 ≥ 2 字走 `FULLTEXT ngram` 预筛 + 统一字面 `LIKE`（`ESCAPE '\\'`）与 `REPEATABLE READ` 快照事务；1 字、停用词、非 ASCII 拉丁字符与 MySQL 1191 自动降级 `LIKE` |
+| Prisma 模型同步 | `db pull` 同步 18 张表；build / lint / 90 单测 / 21 E2E 全部通过 |
 
 实验报告：[2026-12-16-search-indexes-and-explain.md](2026-12-16-search-indexes-and-explain.md)；脚本：[../../prisma/sql/phase5-search-indexes.sql](../../prisma/sql/phase5-search-indexes.sql)；校验：[../../prisma/sql/phase5-search-indexes-verify.sql](../../prisma/sql/phase5-search-indexes-verify.sql)
 

@@ -122,7 +122,7 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
   < prisma/sql/phase5-search-indexes-verify.sql
 ```
 
-校验成功时应显示 `product_btree_ok = 3`、`product_fulltext_ok = 1`、`user_btree_ok = 2` 且业务表行数均 > 0。
+校验成功时应显示 `product_btree_ok = 3`、`product_fulltext_ok = 1`、`ngram_token_size = 2`、`ngram_probe_ok = 1`、`user_btree_ok = 2` 且业务表行数均 > 0（其中 `ngram_probe_ok` 用 2 字中文子串探针核对解析器确为 `WITH PARSER ngram`，避免普通全文索引漏检）。回滚 `ft_product_info_search` 时须先回滚应用代码再删索引。
 
 ### 8. 验证触发器和应用访问
 

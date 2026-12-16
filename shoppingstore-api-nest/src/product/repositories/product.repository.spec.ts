@@ -106,8 +106,8 @@ describe('ProductRepository transactional locking', () => {
   });
 });
 
-describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
-  it('uses FULLTEXT ngram pre-filter + exact LIKE verification for >= 2-char keyword and preserves SQL order', async () => {
+describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot consistency', () => {
+  it('runs FULLTEXT count, page IDs, and hydration inside one RepeatableRead transaction and preserves SQL order', async () => {
     const queryRaw = vi
       .fn()
       .mockResolvedValueOnce([{ total: 2n }])
@@ -120,9 +120,17 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
       ]);
     const count = vi.fn();
 
-    const prisma = {
+    const tx = {
       $queryRaw: queryRaw,
       product_info: { count, findMany },
+    };
+    const transaction = vi.fn(
+      async (cb: (client: typeof tx) => unknown, _options?: unknown) => cb(tx),
+    );
+    const prisma = {
+      $transaction: transaction,
+      $queryRaw: vi.fn(),
+      product_info: { count: vi.fn(), findMany: vi.fn() },
     } as unknown as PrismaService;
 
     const repo = new ProductRepository(prisma);
@@ -138,6 +146,9 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
       pageSize: 5,
     });
 
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
     expect(count).not.toHaveBeenCalled();
     expect(queryRaw).toHaveBeenCalledTimes(2);
 
@@ -170,16 +181,16 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
     expect(result.items.map((item) => item.id)).toEqual([20, 10]);
   });
 
-  it('routes >= 2-char product_name searches through FULLTEXT ngram and skips hydration when page is empty', async () => {
-    const queryRaw = vi
-      .fn()
-      .mockResolvedValueOnce([{ total: 0n }])
-      .mockResolvedValueOnce([]);
+  it('short-circuits ID query and hydration when total is 0 in FULLTEXT path', async () => {
+    const queryRaw = vi.fn().mockResolvedValueOnce([{ total: 0n }]);
     const findMany = vi.fn();
 
-    const prisma = {
+    const tx = {
       $queryRaw: queryRaw,
       product_info: { count: vi.fn(), findMany },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
     } as unknown as PrismaService;
 
     const repo = new ProductRepository(prisma);
@@ -192,26 +203,36 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
     });
 
     expect(result).toEqual({ items: [], total: 0 });
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(findMany).not.toHaveBeenCalled();
     const countQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
     expect(countQuery.values).toEqual(['+"旗舰手机"', '%旗舰手机%']);
   });
 
-  it('falls back to Prisma LIKE path for 1-char or stopword-only keywords', async () => {
-    const queryRaw = vi.fn();
-    const count = vi.fn().mockResolvedValue(1);
-    const findMany = vi
-      .fn()
-      .mockResolvedValue([makeProductRecord(54, '机械键盘 K8 Pro')]);
+  it('uses unified literal LIKE (ESCAPE \\) without MATCH for 1-char, stopword, wildcard, and non-ASCII Latin keywords', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([{ total: 0n }]);
+    const findMany = vi.fn();
 
-    const prisma = {
+    const tx = {
       $queryRaw: queryRaw,
-      product_info: { count, findMany },
+      product_info: { count: vi.fn(), findMany },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
     } as unknown as PrismaService;
 
     const repo = new ProductRepository(prisma);
 
-    for (const keyword of ['果', 'mac', 'in', '++']) {
+    const cases: Array<[string, string]> = [
+      ['果', '%果%'],
+      ['mac', '%mac%'],
+      ['xı', '%xı%'],
+      ['_', '%\\_%'],
+      ['a%', '%a\\%%'],
+    ];
+
+    for (const [keyword, expectedPattern] of cases) {
+      queryRaw.mockClear();
       await repo.findPage({
         keyword,
         sortBy: 'id',
@@ -219,20 +240,127 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
         page: 1,
         pageSize: 10,
       });
-    }
 
-    expect(queryRaw).not.toHaveBeenCalled();
-    expect(count).toHaveBeenCalledTimes(4);
-    expect(findMany).toHaveBeenCalledTimes(4);
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+      const countQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
+      expect(countQuery.sql).not.toContain('MATCH(');
+      expect(countQuery.sql).toContain("ESCAPE '\\\\'");
+      expect(countQuery.values).toEqual([
+        expectedPattern,
+        expectedPattern,
+        expectedPattern,
+      ]);
+    }
+  });
+
+  it('falls back gracefully to literal LIKE when Prisma 7 driver adapter reports MySQL 1191 (even with non-English sqlMessage)', async () => {
+    const missingIndexError = Object.assign(new Error('Raw query failed'), {
+      code: 'P2010',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            kind: 'MissingFullTextSearchIndex',
+            originalCode: '1191',
+            originalMessage: '找不到匹配列列表的 FULLTEXT 索引',
+          },
+        },
+      },
+    });
+    const queryRaw = vi
+      .fn()
+      .mockRejectedValueOnce(missingIndexError)
+      .mockResolvedValueOnce([{ total: 1n }])
+      .mockResolvedValueOnce([{ id: 5 }]);
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([makeProductRecord(5, '苹果充电器')]);
+
+    const tx = {
+      $queryRaw: queryRaw,
+      product_info: { count: vi.fn(), findMany },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+
+    const repo = new ProductRepository(prisma);
+    const result = await repo.findPage({
+      keyword: '充电器',
+      sortBy: 'id',
+      sortOrder: 'desc',
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(result.total).toBe(1);
+    expect(result.items.map((item) => item.id)).toEqual([5]);
+    const firstQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
+    const fallbackCountQuery = queryRaw.mock.calls[1][0] as Prisma.Sql;
+    expect(firstQuery.sql).toContain('MATCH(');
+    expect(fallbackCountQuery.sql).not.toContain('MATCH(');
+    expect(fallbackCountQuery.sql).toContain("ESCAPE '\\\\'");
+  });
+
+  it('rethrows non-1191 database errors instead of silently falling back', async () => {
+    const queryRaw = vi.fn().mockRejectedValueOnce(new Error('connection lost'));
+    const tx = {
+      $queryRaw: queryRaw,
+      product_info: { count: vi.fn(), findMany: vi.fn() },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+
+    const repo = new ProductRepository(prisma);
+    await expect(
+      repo.findPage({
+        keyword: '充电器',
+        sortBy: 'id',
+        sortOrder: 'desc',
+        page: 1,
+        pageSize: 10,
+      }),
+    ).rejects.toThrow('connection lost');
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses RepeatableRead Prisma query when no text search filter is provided', async () => {
+    const count = vi.fn().mockResolvedValueOnce(1);
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([makeProductRecord(1, '三只松鼠大礼包')]);
+    const tx = {
+      $queryRaw: vi.fn(),
+      product_info: { count, findMany },
+    };
+    const transaction = vi.fn(
+      async (cb: (client: typeof tx) => unknown, _options?: unknown) => cb(tx),
+    );
+    const prisma = {
+      $transaction: transaction,
+    } as unknown as PrismaService;
+
+    const repo = new ProductRepository(prisma);
+    const result = await repo.findPage({
+      min_price: 10,
+      max_price: 200,
+      sortBy: 'id',
+      sortOrder: 'desc',
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
+    expect(result.total).toBe(1);
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('short-circuits empty classificationIds without querying the database', async () => {
-    const queryRaw = vi.fn();
-    const count = vi.fn();
-    const findMany = vi.fn();
+    const transaction = vi.fn();
     const prisma = {
-      $queryRaw: queryRaw,
-      product_info: { count, findMany },
+      $transaction: transaction,
     } as unknown as PrismaService;
 
     const repo = new ProductRepository(prisma);
@@ -246,8 +374,6 @@ describe('ProductRepository.findPage FULLTEXT ngram routing', () => {
     });
 
     expect(result).toEqual({ items: [], total: 0 });
-    expect(queryRaw).not.toHaveBeenCalled();
-    expect(count).not.toHaveBeenCalled();
-    expect(findMany).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

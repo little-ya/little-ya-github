@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -64,7 +65,7 @@ const PRODUCT_INCLUDE = {
   },
 } as const;
 
-const FULLTEXT_ORDER_BY_SQL: Record<
+const PRODUCT_SQL_ORDER_BY: Record<
   ProductSortField,
   Record<SortOrder, Prisma.Sql>
 > = {
@@ -82,8 +83,53 @@ const FULLTEXT_ORDER_BY_SQL: Record<
   },
 };
 
+function isMissingFulltextIndexError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const candidate = error as {
+    code?: unknown;
+    errno?: unknown;
+    message?: unknown;
+    meta?: {
+      code?: unknown;
+      message?: unknown;
+      driverAdapterError?: {
+        cause?: {
+          kind?: unknown;
+          originalCode?: unknown;
+          originalMessage?: unknown;
+        };
+      };
+    };
+  };
+  const adapterCause = candidate.meta?.driverAdapterError?.cause;
+  if (
+    candidate.code === 'P2030' ||
+    candidate.errno === 1191 ||
+    candidate.code === 'ER_FT_MATCHING_KEY_NOT_FOUND' ||
+    candidate.meta?.code === '1191' ||
+    candidate.meta?.code === 1191 ||
+    adapterCause?.kind === 'MissingFullTextSearchIndex' ||
+    adapterCause?.originalCode === '1191' ||
+    adapterCause?.originalCode === 1191
+  ) {
+    return true;
+  }
+  const combinedMessage = [
+    candidate.message,
+    candidate.meta?.message,
+    adapterCause?.originalMessage,
+  ]
+    .filter((part): part is string => typeof part === 'string')
+    .join(' ');
+  return /can(?:not|'t) find (?:a )?fulltext index/i.test(combinedMessage);
+}
+
 @Injectable()
 export class ProductRepository {
+  private readonly logger = new Logger(ProductRepository.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async findPage(
@@ -93,20 +139,37 @@ export class ProductRepository {
       return { items: [], total: 0 };
     }
 
-    // 关键词或商品名含可索引 2-gram 时，先用 FULLTEXT(ngram) 倒排索引缩小候选集，
-    // 再叠加精确 LIKE 复核，消除前导 % 慢查询且不产生跨列/停用词误召回或漏召回。
+    const hasTextSearch = Boolean(
+      filter.keyword || filter.product_name || filter.product_type,
+    );
+    if (!hasTextSearch) {
+      return this.findPageWithoutTextSearch(filter);
+    }
+
+    // 仅纯 ASCII 字母数字 / BMP 汉字且含可索引 2-gram 时启用 FULLTEXT(ngram) 预筛；
+    // 无论是否启用 FULLTEXT，文本条件均统一走参数化 LIKE ... ESCAPE '\\' 字面子串匹配。
     const booleanQuery = buildNgramBooleanQuery([
       filter.keyword,
       filter.product_name,
     ]);
-    if (booleanQuery !== null) {
-      return this.findPageWithFulltext(filter, booleanQuery);
+    if (booleanQuery === null) {
+      return this.findPageWithSql(filter, null);
     }
 
-    return this.findPageWithLike(filter);
+    try {
+      return await this.findPageWithSql(filter, booleanQuery);
+    } catch (error) {
+      if (isMissingFulltextIndexError(error)) {
+        this.logger.warn(
+          'ft_product_info_search 全文索引不可用（MySQL 1191），已自动降级为 LIKE 查询',
+        );
+        return this.findPageWithSql(filter, null);
+      }
+      throw error;
+    }
   }
 
-  private async findPageWithLike(
+  private findPageWithoutTextSearch(
     filter: ProductPageFilter,
   ): Promise<{ items: ProductRecord[]; total: number }> {
     const priceFilter: Prisma.DecimalFilter<'product_info'> = {
@@ -116,28 +179,6 @@ export class ProductRepository {
 
     const where: Prisma.product_infoWhereInput = {
       is_del: false,
-      ...(filter.keyword
-        ? {
-            OR: [
-              { product_name: { contains: filter.keyword } },
-              { product_detail: { contains: filter.keyword } },
-              { product_size: { contains: filter.keyword } },
-            ],
-          }
-        : {}),
-      ...(filter.product_name
-        ? { product_name: { contains: filter.product_name } }
-        : {}),
-      ...(filter.product_type
-        ? {
-            product_classfication: {
-              is: {
-                is_del: false,
-                product_type: { contains: filter.product_type },
-              },
-            },
-          }
-        : {}),
       ...(filter.classificationIds
         ? { classfication_id: { in: filter.classificationIds } }
         : {}),
@@ -151,28 +192,36 @@ export class ProductRepository {
         ? [{ id: filter.sortOrder }]
         : [{ [filter.sortBy]: filter.sortOrder }, { id: 'desc' }];
 
-    const [total, items] = await Promise.all([
-      this.prisma.product_info.count({ where }),
-      this.prisma.product_info.findMany({
-        where,
-        include: PRODUCT_INCLUDE,
-        orderBy,
-        skip: (filter.page - 1) * filter.pageSize,
-        take: filter.pageSize,
-      }),
-    ]);
-
-    return { items, total };
+    return this.prisma.$transaction(
+      async (tx) => {
+        const total = await tx.product_info.count({ where });
+        if (total === 0) {
+          return { items: [], total: 0 };
+        }
+        const items = await tx.product_info.findMany({
+          where,
+          include: PRODUCT_INCLUDE,
+          orderBy,
+          skip: (filter.page - 1) * filter.pageSize,
+          take: filter.pageSize,
+        });
+        return { items, total };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
-  private async findPageWithFulltext(
+  private findPageWithSql(
     filter: ProductPageFilter,
-    booleanQuery: string,
+    booleanQuery: string | null,
   ): Promise<{ items: ProductRecord[]; total: number }> {
-    const conditions: Prisma.Sql[] = [
-      Prisma.sql`p.is_del = 0`,
-      Prisma.sql`MATCH(p.product_name, p.product_detail, p.product_size) AGAINST(${booleanQuery} IN BOOLEAN MODE)`,
-    ];
+    const conditions: Prisma.Sql[] = [Prisma.sql`p.is_del = 0`];
+
+    if (booleanQuery !== null) {
+      conditions.push(
+        Prisma.sql`MATCH(p.product_name, p.product_detail, p.product_size) AGAINST(${booleanQuery} IN BOOLEAN MODE)`,
+      );
+    }
 
     if (filter.keyword) {
       const keywordLike = buildContainsLikePattern(filter.keyword);
@@ -210,36 +259,44 @@ export class ProductRepository {
     }
 
     const whereSql = Prisma.join(conditions, ' AND ');
-    const orderBySql = FULLTEXT_ORDER_BY_SQL[filter.sortBy][filter.sortOrder];
+    const orderBySql = PRODUCT_SQL_ORDER_BY[filter.sortBy][filter.sortOrder];
     const offset = (filter.page - 1) * filter.pageSize;
 
-    const [countRows, idRows] = await Promise.all([
-      this.prisma.$queryRaw<Array<{ total: bigint | number }>>(
-        Prisma.sql`SELECT COUNT(*) AS total FROM product_info p WHERE ${whereSql}`,
-      ),
-      this.prisma.$queryRaw<Array<{ id: number }>>(
-        Prisma.sql`SELECT p.id FROM product_info p WHERE ${whereSql} ORDER BY ${orderBySql} LIMIT ${filter.pageSize} OFFSET ${offset}`,
-      ),
-    ]);
+    // 在同一个 REPEATABLE READ 事务快照中完成计数、分页 ID 与行水合，
+    // 避免并发修改价格/字段导致返回结果违反查询筛选条件或 total 与 items 跨快照失配。
+    return this.prisma.$transaction(
+      async (tx) => {
+        const countRows = await tx.$queryRaw<Array<{ total: bigint | number }>>(
+          Prisma.sql`SELECT COUNT(*) AS total FROM product_info p WHERE ${whereSql}`,
+        );
+        const total = Number(countRows[0]?.total ?? 0);
+        if (total === 0) {
+          return { items: [], total: 0 };
+        }
 
-    const total = Number(countRows[0]?.total ?? 0);
-    const pageIds = idRows.map((row) => Number(row.id));
-    if (pageIds.length === 0) {
-      return { items: [], total };
-    }
+        const idRows = await tx.$queryRaw<Array<{ id: number }>>(
+          Prisma.sql`SELECT p.id FROM product_info p WHERE ${whereSql} ORDER BY ${orderBySql} LIMIT ${filter.pageSize} OFFSET ${offset}`,
+        );
+        const pageIds = idRows.map((row) => Number(row.id));
+        if (pageIds.length === 0) {
+          return { items: [], total };
+        }
 
-    const hydrated = await this.prisma.product_info.findMany({
-      where: { id: { in: pageIds }, is_del: false },
-      include: PRODUCT_INCLUDE,
-    });
-    const byId = new Map<number, ProductRecord>(
-      hydrated.map((item) => [item.id, item]),
+        const hydrated = await tx.product_info.findMany({
+          where: { id: { in: pageIds }, is_del: false },
+          include: PRODUCT_INCLUDE,
+        });
+        const byId = new Map<number, ProductRecord>(
+          hydrated.map((item) => [item.id, item]),
+        );
+        const items = pageIds
+          .map((id) => byId.get(id))
+          .filter((item): item is ProductRecord => item !== undefined);
+
+        return { items, total };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
-    const items = pageIds
-      .map((id) => byId.get(id))
-      .filter((item): item is ProductRecord => item !== undefined);
-
-    return { items, total };
   }
 
   findActiveById(id: number): Promise<ProductRecord | null> {
