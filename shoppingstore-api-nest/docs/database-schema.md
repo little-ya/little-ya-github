@@ -312,7 +312,7 @@ erDiagram
 | `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
 | `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
-**索引**：UNIQUE PRIMARY(id)；classfication_id(classfication_id)
+**索引**：UNIQUE PRIMARY(id)；classfication_id(classfication_id)；idx_product_info_del_cls_price(is_del, classfication_id, product_price)；idx_product_info_del_create_at(is_del, create_at, id)；idx_product_info_name(product_name)；FULLTEXT(ngram) ft_product_info_search(product_name, product_detail, product_size)
 
 **外键**：classfication_id → product_classfication.id
 
@@ -417,7 +417,7 @@ erDiagram
 | `updated_by` | int | 是 | NULL | 最后修改人 user_info.id |
 | `deleted_by` | int | 是 | NULL | 删除人 user_info.id |
 
-**索引**：UNIQUE PRIMARY(id)
+**索引**：UNIQUE PRIMARY(id)；idx_user_info_account_del(account, is_del)；idx_user_info_telephone(telephone)
 
 ### user_role_info — 用户-角色关联（11 行）
 
@@ -491,5 +491,6 @@ erDiagram
 | 2026-12-10 | [其他结构问题](db-design/2026-12-10-structure-fixes.md) | 🚧 部分完成 |
 | 2026-12-11 | [认证与 RBAC 鉴权底座设计](2026-12-11-auth-design.md)（Phase 3 密码列扩容） | ✅ 已完成 |
 | 2026-12-14 | [商品模块与统一响应底座设计](2026-12-14-product-design.md)（Phase 4 商品分类树） | ✅ 已完成 |
+| 2026-12-16 | [模糊搜索索引与 10 万行 EXPLAIN 实验](db-design/2026-12-16-search-indexes-and-explain.md)（Phase 5 搜索与排序索引） | ✅ 已完成 |
 
 命名与状态约定见 [db-design/README.md](db-design/README.md)。

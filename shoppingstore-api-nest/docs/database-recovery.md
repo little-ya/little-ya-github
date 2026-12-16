@@ -111,7 +111,20 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 校验成功时应显示 `parent_col_ok = 1`、`sort_col_ok = 1`、`parent_idx_ok = 1`、`parent_fk_ok = 1` 与 `total_rows > 0`，并输出有效行数与非空 `parent_id` 行数供核对。
 
-### 7. 验证触发器和应用访问
+### 7. 应用 Phase 5（搜索与高频筛选索引）并校验
+
+为 `product_info`（`idx_product_info_del_cls_price`、`idx_product_info_del_create_at`、`idx_product_info_name`、`ft_product_info_search` ngram 全文索引）与 `user_info`（`idx_user_info_account_del`、`idx_user_info_telephone`）补充查询索引。
+
+```bash
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase5-search-indexes.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase5-search-indexes-verify.sql
+```
+
+校验成功时应显示 `product_btree_ok = 3`、`product_fulltext_ok = 1`、`ngram_token_size = 2`、`ngram_probe_ok = 1`、`user_btree_ok = 2` 且业务表行数均 > 0（其中 `ngram_probe_ok` 用 2 字中文子串探针核对解析器确为 `WITH PARSER ngram`，避免普通全文索引漏检）。回滚 `ft_product_info_search` 时须先回滚应用代码再删索引。
+
+### 8. 验证触发器和应用访问
 
 已迁移的备份会带入触发器的 `DEFINER`。导入前核对该账号在目标实例存在，并对 `order_info` 持有 `TRIGGER`、`SELECT` 和 `UPDATE` 权限。若需要更换定义者，由管理员在私有备份副本中调整该触发器的定义，再从空库完整导入。若导入已经完成但触发器无法执行，保持停写，由目标实例长期保留的账号按迁移脚本第 5.2 步重建触发器。
 
@@ -134,7 +147,7 @@ MySQL 每条结构变更单独提交。脚本中止后保持停写，保留报�
 - Phase 2 中途失败时保持停写：脚本每条 DDL 自动提交，重跑会卡在已存在的列。先用 `SHOW CREATE TABLE` 确认每张表已有什么，再按备份恢复到独立库重来，或从第一张缺列的表继续执行并跳过已有对象。`phase2-verify.sql` 会指出结构或回填缺哪一块。
 - Phase 2 回填只写 `deleted_at`，并用 `update_at = update_at` 抑制 `ON UPDATE`；确认历史删除行的 `update_at` 未被刷新后再恢复写入。
 
-续跑后重新执行第 3、4、5、6 步的结构校验与第 7 步的应用验证。
+续跑后重新执行第 3、4、5、6、7 步的结构校验与第 8 步的应用验证。
 
 ## MySQL 5.7 导出文件的兼容性
 

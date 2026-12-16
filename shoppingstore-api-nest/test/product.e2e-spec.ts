@@ -97,7 +97,7 @@ describe('Product & Classification (e2e)', () => {
     const matchProduct = (
       p: StoredProduct,
       where?: {
-        id?: number;
+        id?: number | { in: number[] };
         is_del?: boolean;
         classfication_id?: number | { in: number[] };
         product_name?: { contains: string };
@@ -113,7 +113,11 @@ describe('Product & Classification (e2e)', () => {
       },
     ): boolean => {
       if (!where) return true;
-      if (where.id !== undefined && p.id !== where.id) return false;
+      if (typeof where.id === 'number') {
+        if (p.id !== where.id) return false;
+      } else if (where.id?.in) {
+        if (!where.id.in.includes(p.id)) return false;
+      }
       if (where.is_del !== undefined && p.is_del !== where.is_del) return false;
       if (typeof where.classfication_id === 'number') {
         if (p.classfication_id !== where.classfication_id) return false;
@@ -173,11 +177,159 @@ describe('Product & Classification (e2e)', () => {
       'productInfo:deleteById',
     ];
 
+    const unescapeLikeContains = (pattern: string): string => {
+      const inner = pattern.slice(1, -1);
+      return inner.replaceAll(/\\([%_\\])/g, '$1').toLowerCase();
+    };
+
+    const runProductSearchSqlMock = (sql: string, values: unknown[]) => {
+      let idx = 0;
+      let requiredTerms: string[] = [];
+      if (
+        sql.includes('MATCH(p.product_name, p.product_detail, p.product_size)')
+      ) {
+        const booleanQuery = String(values[idx++]);
+        requiredTerms = Array.from(
+          booleanQuery.matchAll(/\+"([^"]+)"/g),
+          (match) => match[1].toLowerCase(),
+        );
+      }
+
+      let keywordTerm: string | undefined;
+      if (sql.includes('p.product_detail LIKE ?')) {
+        keywordTerm = unescapeLikeContains(String(values[idx]));
+        idx += 3;
+      }
+
+      let productNameTerm: string | undefined;
+      if (sql.includes('AND p.product_name LIKE ?')) {
+        productNameTerm = unescapeLikeContains(String(values[idx++]));
+      }
+
+      let productTypeTerm: string | undefined;
+      if (sql.includes('AND c.product_type LIKE ?')) {
+        productTypeTerm = unescapeLikeContains(String(values[idx++]));
+      }
+
+      let classificationIds: number[] | undefined;
+      const inMatch = sql.match(/p\.classfication_id IN \(([^)]+)\)/);
+      if (inMatch) {
+        const count = inMatch[1].split(',').length;
+        classificationIds = values
+          .slice(idx, idx + count)
+          .map((value) => Number(value));
+        idx += count;
+      }
+
+      let minPrice: number | undefined;
+      if (sql.includes('p.product_price >= ?')) {
+        minPrice = Number(values[idx++]);
+      }
+
+      let maxPrice: number | undefined;
+      if (sql.includes('p.product_price <= ?')) {
+        maxPrice = Number(values[idx++]);
+      }
+
+      const matched = products.filter((p) => {
+        if (p.is_del) return false;
+        const haystack =
+          `${p.product_name} ${p.product_detail} ${p.product_size}`.toLowerCase();
+        if (!requiredTerms.every((term) => haystack.includes(term))) {
+          return false;
+        }
+        if (
+          keywordTerm !== undefined &&
+          !p.product_name.toLowerCase().includes(keywordTerm) &&
+          !p.product_detail.toLowerCase().includes(keywordTerm) &&
+          !p.product_size.toLowerCase().includes(keywordTerm)
+        ) {
+          return false;
+        }
+        if (
+          productNameTerm !== undefined &&
+          !p.product_name.toLowerCase().includes(productNameTerm)
+        ) {
+          return false;
+        }
+        if (productTypeTerm !== undefined) {
+          const cls = classifications.find((c) => c.id === p.classfication_id);
+          if (
+            !cls ||
+            cls.is_del ||
+            !cls.product_type.toLowerCase().includes(productTypeTerm)
+          ) {
+            return false;
+          }
+        }
+        if (
+          classificationIds !== undefined &&
+          !classificationIds.includes(p.classfication_id)
+        ) {
+          return false;
+        }
+        if (minPrice !== undefined && p.product_price < minPrice) return false;
+        if (maxPrice !== undefined && p.product_price > maxPrice) return false;
+        return true;
+      });
+
+      if (sql.startsWith('SELECT COUNT(*) AS total')) {
+        return [{ total: BigInt(matched.length) }];
+      }
+
+      const orderMatch = sql.match(/ORDER BY (.+?) LIMIT/);
+      const orderClause = orderMatch ? orderMatch[1].trim() : 'p.id DESC';
+      const sorts = orderClause.split(',').map((part) => {
+        const [col, dir] = part.trim().split(/\s+/);
+        return [
+          col.replace(/^p\./, ''),
+          dir.toLowerCase() as 'asc' | 'desc',
+        ] as const;
+      });
+      matched.sort((a, b) => {
+        for (const [field, direction] of sorts) {
+          const diff =
+            Number(a[field as 'id' | 'product_price' | 'create_at']) -
+            Number(b[field as 'id' | 'product_price' | 'create_at']);
+          if (diff !== 0) return direction === 'asc' ? diff : -diff;
+        }
+        return 0;
+      });
+
+      const limit = Number(values[idx++]);
+      const offset = Number(values[idx++]);
+      const total = BigInt(matched.length);
+      return matched
+        .slice(offset, offset + limit)
+        .map((p) => ({ id: p.id, total }));
+    };
+
     const mockPrisma = {
       $transaction: vi.fn(),
       $queryRaw: vi.fn(
-        async (strings: TemplateStringsArray, ...values: unknown[]) => {
-          const sql = strings.join('?');
+        async (
+          stringsOrSql:
+            TemplateStringsArray | { sql: string; values: unknown[] },
+          ...values: unknown[]
+        ) => {
+          const isSqlObject =
+            !Array.isArray(stringsOrSql) &&
+            typeof stringsOrSql === 'object' &&
+            stringsOrSql !== null &&
+            'sql' in stringsOrSql;
+          const sql = isSqlObject ? stringsOrSql.sql : stringsOrSql.join('?');
+          const params = isSqlObject ? stringsOrSql.values : values;
+
+          if (
+            sql.startsWith(
+              'SELECT COUNT(*) AS total FROM product_info p WHERE',
+            ) ||
+            sql.startsWith(
+              'SELECT p.id, COUNT(*) OVER() AS total FROM product_info p WHERE',
+            )
+          ) {
+            return runProductSearchSqlMock(sql, params);
+          }
           if (sql.includes('FROM product_classfication WHERE is_del = 0')) {
             return classifications
               .filter((c) => !c.is_del)
@@ -185,14 +337,14 @@ describe('Product & Classification (e2e)', () => {
               .map((c) => ({ id: c.id, parent_id: c.parent_id }));
           }
           if (sql.includes('FROM product_classfication WHERE id =')) {
-            const targetId = Number(values[0]);
+            const targetId = Number(params[0]);
             const found = classifications.find(
               (c) => c.id === targetId && !c.is_del,
             );
             return found ? [{ id: found.id }] : [];
           }
           if (sql.includes('FROM product_info WHERE id =')) {
-            const targetId = Number(values[0]);
+            const targetId = Number(params[0]);
             const found = products.find((p) => p.id === targetId && !p.is_del);
             return found ? [{ id: found.id }] : [];
           }
@@ -857,6 +1009,63 @@ describe('Product & Classification (e2e)', () => {
         pageSize: 1,
       });
     }
+
+    // 单字关键词（< 2 字）自动回退 LIKE 仍可准确命中
+    const singleCharRes = await server
+      .get('/products')
+      .query({ keyword: '果', pageSize: 10 })
+      .expect(200);
+    expect(singleCharRes.body.data.total).toBe(6);
+
+    // 停用词组合（仅含被 InnoDB 默认停用词过滤的 2-gram）自动回退 LIKE
+    const macProduct = await server
+      .post('/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        product_name: '机械键盘 K8 Pro',
+        product_detail: '支持 macOS 与 Windows',
+        product_size: '24*40',
+        product_price: 399,
+        classification_id: 2,
+      })
+      .expect(201);
+    const stopwordFallbackRes = await server
+      .get('/products')
+      .query({ keyword: 'mac' })
+      .expect(200);
+    expect(
+      stopwordFallbackRes.body.data.items.map(
+        (item: { id: number }) => item.id,
+      ),
+    ).toContain(macProduct.body.data.id);
+
+    // 含 BOOLEAN MODE 符号的关键词（24*40）通过安全分词命中 FULLTEXT 并精确复核；
+    // 字面通配符（24_40 / _ / 坚果%）统一按字面子串匹配，不发生通配符扩展
+    const operatorCharRes = await server
+      .get('/products')
+      .query({ keyword: '24*40' })
+      .expect(200);
+    expect(
+      operatorCharRes.body.data.items.map((item: { id: number }) => item.id),
+    ).toEqual([macProduct.body.data.id]);
+
+    const literalUnderscoreRes = await server
+      .get('/products')
+      .query({ keyword: '24_40' })
+      .expect(200);
+    expect(literalUnderscoreRes.body.data.total).toBe(0);
+
+    const singleWildcardRes = await server
+      .get('/products')
+      .query({ keyword: '_' })
+      .expect(200);
+    expect(singleWildcardRes.body.data.total).toBe(0);
+
+    const literalPercentRes = await server
+      .get('/products')
+      .query({ keyword: '坚果%' })
+      .expect(200);
+    expect(literalPercentRes.body.data.total).toBe(0);
   });
 
   it('handles product CRUD, subtree search, blank query params, and legacy soft-deleted classification safely', async () => {

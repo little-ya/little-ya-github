@@ -252,6 +252,10 @@ model product_info {
   shopping_car          shopping_car[]
 
   @@index([classfication_id], map: "classfication_id")
+  @@index([is_del, classfication_id, product_price], map: "idx_product_info_del_cls_price")
+  @@index([is_del, create_at, id], map: "idx_product_info_del_create_at")
+  @@index([product_name], map: "idx_product_info_name")
+  @@fulltext([product_name, product_detail, product_size], map: "ft_product_info_search")
 }
 
 model role_info {
@@ -359,6 +363,9 @@ model user_info {
   shopping_car          shopping_car[]
   user_address          user_address[]
   user_role_info        user_role_info[]
+
+  @@index([account, is_del], map: "idx_user_info_account_del")
+  @@index([telephone], map: "idx_user_info_telephone")
 }
 
 model user_role_info {

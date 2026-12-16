@@ -16,9 +16,9 @@
 - [ ] 用 TypeScript 写 3 个练习：接口、泛型、装饰器
 - [x] 读懂 `docs/database-schema.md` 里的 18 张表
 - [x] 按查询场景补索引：`permission_info.parent_id`、`order_info.order_status_code`、`order_info.order_no` 唯一索引（phase1，见 `docs/db-design/`）
-- [ ] 给 `product_info.product_name` 等模糊搜索列设计索引
-- [ ] 用 `EXPLAIN` 对比加索引前后的执行计划
-- [ ] 造 10 万行数据，跑一次慢查询，记录耗时
+- [x] 给 `product_info.product_name` 等模糊搜索列设计索引（phase5：`product_info` 全文 ngram + 筛选排序联合索引，`user_info` 账号/手机索引，见 `docs/db-design/2026-12-16-search-indexes-and-explain.md`）
+- [x] 用 `EXPLAIN` 对比加索引前后的执行计划（10 万行 `EXPLAIN` / `EXPLAIN ANALYZE` 实测对比，见 `docs/db-design/2026-12-16-search-indexes-and-explain.md`）
+- [x] 造 10 万行数据，跑一次慢查询，记录耗时（独立临时库 `shopping_store_bench` 实测：`OR LIKE` 28.6ms → ngram 0.204ms、`create_at DESC` 19.0ms → 0.025ms）
 - [x] 连接池（Prisma 驱动适配器）与 CORS 配置
 - [x] 密码哈希：随认证模块迁移改用 bcrypt（第 2 周，新注册写 bcrypt，旧账号登录惰性升级）
 - [x] phase1：`permission_info` 索引、`forget_admin_password` 外键、订单号、状态码生成列、`pay_at/ship_at/return_at`
