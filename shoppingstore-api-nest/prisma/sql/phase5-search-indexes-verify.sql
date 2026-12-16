@@ -57,18 +57,34 @@ WHERE (idx.INDEX_NAME = 'idx_user_info_account_del'
    OR (idx.INDEX_NAME = 'idx_user_info_telephone'
        AND idx.cols = 'telephone');
 
--- 核对 ngram_token_size = 2，并用连续中文商品名的词中 2 字子串验证解析器确为 WITH PARSER ngram
--- （information_schema.STATISTICS 无法区分普通 FULLTEXT 与 ngram FULLTEXT；
---   普通 FULLTEXT 按空白分词且默认最小词长 3，无法命中无空白词中的 2 字子串。）
+-- 核对 ngram_token_size = 2，并从 3 个全文索引列中选取探针验证解析器确为 WITH PARSER ngram：
+-- 1) 优先取 >= 3 个连续汉字的前 2 字（严格真前缀，例如“充电器”→“充电”）：任何 innodb_ft_min_token_size 下普通 FULLTEXT 均无法命中；
+-- 2) 若全表仅有 2 字连续汉字（例如“手机”），当 @@innodb_ft_min_token_size >= 3 时退而使用该 2 字词探针（普通 FULLTEXT 会丢弃 < 3 字符词）。
 SELECT @@ngram_token_size INTO @ngram_token_size;
+SELECT @@innodb_ft_min_token_size INTO @ft_min_token_size;
 
 SET @probe_id := NULL;
 SET @probe_bigram := NULL;
-SELECT id, SUBSTRING(REGEXP_SUBSTR(product_name, '\\p{Han}{4,}'), 2, 2)
-  INTO @probe_id, @probe_bigram
+SET @probe_kind := NULL;
+
+SELECT id,
+       CASE
+         WHEN CONCAT_WS(' ', product_name, product_detail, product_size) REGEXP '\\p{Han}{3,}'
+           THEN LEFT(REGEXP_SUBSTR(CONCAT_WS(' ', product_name, product_detail, product_size), '\\p{Han}{3,}'), 2)
+         ELSE REGEXP_SUBSTR(CONCAT_WS(' ', product_name, product_detail, product_size), '\\p{Han}{2,}')
+       END,
+       CASE
+         WHEN CONCAT_WS(' ', product_name, product_detail, product_size) REGEXP '\\p{Han}{3,}'
+           THEN 'han3_prefix'
+         ELSE 'han2_short'
+       END
+  INTO @probe_id, @probe_bigram, @probe_kind
 FROM product_info
-WHERE product_name REGEXP '\\p{Han}{4,}'
-ORDER BY id ASC
+WHERE CONCAT_WS(' ', product_name, product_detail, product_size) REGEXP '\\p{Han}{3,}'
+   OR (@ft_min_token_size >= 3
+       AND CONCAT_WS(' ', product_name, product_detail, product_size) REGEXP '\\p{Han}{2,}')
+ORDER BY (CONCAT_WS(' ', product_name, product_detail, product_size) REGEXP '\\p{Han}{3,}') DESC,
+         id ASC
 LIMIT 1;
 
 SELECT COUNT(*) INTO @ngram_probe_ok
@@ -84,7 +100,9 @@ SELECT COUNT(*) INTO @user_rows FROM user_info;
 SELECT @product_btree_ok AS product_btree_ok,
        @product_fulltext_ok AS product_fulltext_ok,
        @ngram_token_size AS ngram_token_size,
+       @ft_min_token_size AS ft_min_token_size,
        @probe_id AS ngram_probe_id,
+       @probe_kind AS ngram_probe_kind,
        @probe_bigram AS ngram_probe_bigram,
        @ngram_probe_ok AS ngram_probe_ok,
        @user_btree_ok AS user_btree_ok,

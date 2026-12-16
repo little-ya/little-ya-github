@@ -29,13 +29,26 @@
 
 对照 `shoppingstore-pc`、`shoppingstore-app` 与当前 Nest 后端真实查询语句，全库涉及模糊搜索或高频筛选的列评估如下：
 
-| 表名 | 搜索 / 筛选列 | 现状与定位 | 决策 |
-|---|---|---|---|
-| `product_info` | `product_name`、`product_detail`、`product_size`、`classfication_id`、`product_price`、`create_at`、`is_del` | 核心高频搜索与列表表（商品列表、价格区间、关键词搜索） | **本轮落地 4 个索引**：`idx_product_info_del_cls_price`、`idx_product_info_del_create_at`、`idx_product_info_name`、`ft_product_info_search (ngram)` |
-| `user_info` | `account`、`telephone`、`is_del` | 高频认证与后台用户搜索表（登录查 `account + is_del`，后台搜账号与手机号） | **本轮落地 2 个索引**：`idx_user_info_account_del (account, is_del)`、`idx_user_info_telephone (telephone)` |
-| `product_comment` | `comment` | 商品评价表（当前 5 行，模块尚未迁移） | **暂缓**：待评价模块迁移后按数据规模评估 `FULLTEXT (comment) WITH PARSER ngram` |
-| `product_classfication` | `product_type` | 商品分类小表（当前 15 行） | **不建全文索引**：小表全表扫描 < 1ms，全文索引收益极低；已有 `idx_product_classfication_parent` |
-| `category_info` / `role_info` | `category_name` / `role_name` | 极小配置表（7 行 / 8 行） | **无需建索引**：MySQL 优化器对极小表会直接走全表扫描 |
+| # | 表名 | 文本 / 筛选列 | 现状与定位 | 决策 |
+|---|---|---|---|---|
+| 1 | `product_info` | `product_name`、`product_detail`、`product_size`、`classfication_id`、`product_price`、`create_at`、`is_del` | 核心高频搜索与列表表（商品列表、价格区间、关键词搜索） | **本轮落地 4 个索引**：`idx_product_info_del_cls_price`、`idx_product_info_del_create_at`、`idx_product_info_name`、`ft_product_info_search (ngram)` |
+| 2 | `user_info` | `account`、`telephone`、`is_del`（另有 `nick_name`、`email`） | 高频认证与后台用户搜索表（登录查 `account + is_del`，后台搜账号与手机号） | **本轮落地 2 个索引**：`idx_user_info_account_del (account, is_del)`、`idx_user_info_telephone (telephone)` |
+| 3 | `product_comment` | `comment` | 商品评价表（当前 5 行，模块尚未迁移） | **暂缓**：待评价模块迁移后按数据规模评估 `FULLTEXT (comment) WITH PARSER ngram` |
+| 4 | `post_info` | `post_content`（`LONGTEXT`） | 社区贴文表（模块尚未迁移，已有 `category_id`、`user_id` 索引） | **暂缓**：待社区模块迁移时按实际检索需求评估 `FULLTEXT (post_content) WITH PARSER ngram` |
+| 5 | `comment_info` | `comment_text`（`LONGTEXT`） | 社区评论表（模块尚未迁移，已有 `post_id`、`user_id` 索引） | **暂缓**：以按 `post_id` 拉取评论列表为主，暂无全文检索需求 |
+| 6 | `product_classfication` | `product_type` | 商品分类小表（当前 15 行，已有 `idx_product_classfication_parent`） | **不建全文索引**：小表全表扫描 < 1ms，全文索引收益极低 |
+| 7 | `category_info` | `category_name` | 社区分类极小配置表（当前 7 行） | **无需建索引**：MySQL 优化器对极小表直接走全表扫描 |
+| 8 | `role_info` | `role_name` | 角色极小配置表（当前 8 行） | **无需建索引**：极小表全表扫描更快 |
+| 9 | `permission_info` | `permission_name`、`permission_key`、`route_path` | RBAC 权限树配置小表（已有 `idx_permission_parent`） | **无需模糊索引**：启动/鉴权按全量树加载，无用户输入模糊搜索 |
+| 10 | `order_info` | `order_no`、`order_status`、`order_status_code` | 订单主表（已有唯一索引 `uk_order_info_order_no` 及 `idx_order_info_status_code`、`user_id`、`address_id`） | **无需模糊索引**：订单按精确订单号、状态码与用户查询，现有索引已覆盖 |
+| 11 | `user_address` | `receiver_name`、`receiver_phone`、`province`、`city`、`area`、`address_detail` | 用户收货地址表（已有 `user_id` 及省/市/区/详情索引） | **无需新增索引**：按 `user_id` 维度拉取当前用户地址，单用户行数极少 |
+| 12 | `order_detail_info` | `product_count`（历史 VARCHAR） | 订单明细表（已有 `order_id`、`product_id` 索引） | **无需模糊索引**：纯订单-商品明细关联，无文本模糊搜索 |
+| 13 | `shopping_car` | —（纯 ID / 数量列） | 购物车表（已有 `user_id`、`product_id` 索引） | **无需模糊索引**：无文本搜索列 |
+| 14 | `photo_info` | `img_url` | 商品图片表（已有 `product_id` 索引） | **无需模糊索引**：按 `product_id` 关联查询，不按 URL 模糊检索 |
+| 15 | `post_img_info` | `img_url` | 贴文图片表（已有 `post_id` 索引） | **无需模糊索引**：按 `post_id` 关联查询，不按 URL 模糊检索 |
+| 16 | `user_role_info` | —（纯外键 ID） | 用户-角色关联表（已有 `user_id`、`role_id` 索引） | **无需模糊索引**：无文本搜索列 |
+| 17 | `role_permission_info` | —（纯外键 ID） | 角色-权限关联表（已有 `role_id`、`permission_id` 索引） | **无需模糊索引**：无文本搜索列 |
+| 18 | `forget_admin_password` | `random_temp` | 管理员找回密码临时凭证表（已有 `fk_forget_admin_password_admin`） | **无需模糊索引**：一次性凭证按精确比对，禁止模糊匹配 |
 
 ---
 
@@ -110,7 +123,7 @@ ALTER TABLE user_info
 
 1. **双端 `LIKE '%...%'` 不仅吃不到 B+Tree，还可能被低区分度前导列索引拖慢（Q1 实测 15.6 ms → 73.3 ms）**：
    - 当存在以低区分度列 `is_del` 为前导的联合索引且没有其他可下推条件时，优化器可能误选 `idx_product_info_del_cls_price (is_del = 0)` 做 95,000 次随机回表，反而比顺序全表扫描慢 4.7 倍。
-   - **对策（已落地）**：`ProductRepository.findPage` 已通过 [ngram-search.ts](../../src/product/utils/ngram-search.ts) 仅对纯 ASCII 字母数字与 BMP 汉字词段提取可索引 2-gram，命中时用 `MATCH(product_name, product_detail, product_size) AGAINST(? IN BOOLEAN MODE)` 走 `ft_product_info_search` 缩小候选集，并统一叠加字面精确 `LIKE ... ESCAPE '\\'`（`FULLTEXT` 与回退路径一致转义 `%`/`_`/`\`）；当词段长度 < 2、全部 2-gram 落入 InnoDB 默认停用词（如 `mac`、`win`、`air`、`in`）或包含非 ASCII 拉丁/特殊 Unicode 字符（如无点 `ı`、重音 `é`、`½`）时自动回退精确 `LIKE`；计数、分页 ID 与水合读取包在同一个 `REPEATABLE READ` 事务快照中，避免并发更新导致筛选结果与返回字段失配。
+   - **对策（已落地）**：`ProductRepository.findPage` 已通过 [ngram-search.ts](../../src/product/utils/ngram-search.ts) 仅对纯 ASCII 字母数字与 BMP 汉字词段提取可索引 2-gram，命中时用单条窗口函数查询 `SELECT p.id, COUNT(*) OVER() AS total ...` 走 `ft_product_info_search` 缩小候选集（一次 FTS 扫描同时获取 `total` 与分页 ID，消除 InnoDB FULLTEXT 不走 MVCC 导致的并发 `total=1, items=[]` 竞态），并统一叠加字面精确 `LIKE ... ESCAPE '\\'`（`FULLTEXT` 与回退路径一致转义 `%`/`_`/`\`）；当词段长度 < 2、全部 2-gram 落入 InnoDB 默认停用词（如 `mac`、`win`、`air`、`in`）或包含非 ASCII 拉丁/特殊 Unicode 字符（如无点 `ı`、重音 `é`、`½`）时自动回退精确 `LIKE`；随后在同一 `REPEATABLE READ` 事务内按主键 B+Tree 快照水合当前页行，避免并发调价或改名导致筛选条件与返回字段失配。
 2. **前缀搜索与排序分页收益巨大（Q2 提速 59×、Q5 提速 760×）**：
    - `LIKE '前缀%'` 直接走 `idx_product_info_name` 范围扫描；
    - `idx_product_info_del_create_at (is_del, create_at, id)` 让 `ORDER BY create_at DESC, id DESC LIMIT 10` 直接倒序扫 10 条返回，彻底消灭排序开销。

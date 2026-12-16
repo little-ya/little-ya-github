@@ -262,25 +262,31 @@ export class ProductRepository {
     const orderBySql = PRODUCT_SQL_ORDER_BY[filter.sortBy][filter.sortOrder];
     const offset = (filter.page - 1) * filter.pageSize;
 
-    // 在同一个 REPEATABLE READ 事务快照中完成计数、分页 ID 与行水合，
-    // 避免并发修改价格/字段导致返回结果违反查询筛选条件或 total 与 items 跨快照失配。
+    // 在同一个 REPEATABLE READ 事务中，先用单条窗口函数查询（一次 FTS 扫描同时取回分页 ID 与 total），
+    // 消除 InnoDB FULLTEXT 倒排索引不走 MVCC 导致的并发“total=1 但 items=[]”竞态；
+    // 随后按主键 B+Tree MVCC 快照水合当前页行，保证返回字段与筛选条件快照一致。
     return this.prisma.$transaction(
       async (tx) => {
-        const countRows = await tx.$queryRaw<Array<{ total: bigint | number }>>(
-          Prisma.sql`SELECT COUNT(*) AS total FROM product_info p WHERE ${whereSql}`,
+        const rows = await tx.$queryRaw<
+          Array<{ id: number; total: bigint | number }>
+        >(
+          Prisma.sql`SELECT p.id, COUNT(*) OVER() AS total FROM product_info p WHERE ${whereSql} ORDER BY ${orderBySql} LIMIT ${filter.pageSize} OFFSET ${offset}`,
         );
-        const total = Number(countRows[0]?.total ?? 0);
-        if (total === 0) {
-          return { items: [], total: 0 };
+
+        if (rows.length === 0) {
+          if (offset === 0) {
+            return { items: [], total: 0 };
+          }
+          const countRows = await tx.$queryRaw<
+            Array<{ total: bigint | number }>
+          >(
+            Prisma.sql`SELECT COUNT(*) AS total FROM product_info p WHERE ${whereSql}`,
+          );
+          return { items: [], total: Number(countRows[0]?.total ?? 0) };
         }
 
-        const idRows = await tx.$queryRaw<Array<{ id: number }>>(
-          Prisma.sql`SELECT p.id FROM product_info p WHERE ${whereSql} ORDER BY ${orderBySql} LIMIT ${filter.pageSize} OFFSET ${offset}`,
-        );
-        const pageIds = idRows.map((row) => Number(row.id));
-        if (pageIds.length === 0) {
-          return { items: [], total };
-        }
+        const total = Number(rows[0].total);
+        const pageIds = rows.map((row) => Number(row.id));
 
         const hydrated = await tx.product_info.findMany({
           where: { id: { in: pageIds }, is_del: false },

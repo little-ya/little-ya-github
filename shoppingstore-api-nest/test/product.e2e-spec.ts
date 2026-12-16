@@ -185,7 +185,9 @@ describe('Product & Classification (e2e)', () => {
     const runProductSearchSqlMock = (sql: string, values: unknown[]) => {
       let idx = 0;
       let requiredTerms: string[] = [];
-      if (sql.includes('MATCH(p.product_name, p.product_detail, p.product_size)')) {
+      if (
+        sql.includes('MATCH(p.product_name, p.product_detail, p.product_size)')
+      ) {
         const booleanQuery = String(values[idx++]);
         requiredTerms = Array.from(
           booleanQuery.matchAll(/\+"([^"]+)"/g),
@@ -296,14 +298,18 @@ describe('Product & Classification (e2e)', () => {
 
       const limit = Number(values[idx++]);
       const offset = Number(values[idx++]);
-      return matched.slice(offset, offset + limit).map((p) => ({ id: p.id }));
+      const total = BigInt(matched.length);
+      return matched
+        .slice(offset, offset + limit)
+        .map((p) => ({ id: p.id, total }));
     };
 
     const mockPrisma = {
       $transaction: vi.fn(),
       $queryRaw: vi.fn(
         async (
-          stringsOrSql: TemplateStringsArray | { sql: string; values: unknown[] },
+          stringsOrSql:
+            TemplateStringsArray | { sql: string; values: unknown[] },
           ...values: unknown[]
         ) => {
           const isSqlObject =
@@ -311,14 +317,16 @@ describe('Product & Classification (e2e)', () => {
             typeof stringsOrSql === 'object' &&
             stringsOrSql !== null &&
             'sql' in stringsOrSql;
-          const sql = isSqlObject
-            ? stringsOrSql.sql
-            : stringsOrSql.join('?');
+          const sql = isSqlObject ? stringsOrSql.sql : stringsOrSql.join('?');
           const params = isSqlObject ? stringsOrSql.values : values;
 
           if (
-            sql.startsWith('SELECT COUNT(*) AS total FROM product_info p WHERE') ||
-            sql.startsWith('SELECT p.id FROM product_info p WHERE')
+            sql.startsWith(
+              'SELECT COUNT(*) AS total FROM product_info p WHERE',
+            ) ||
+            sql.startsWith(
+              'SELECT p.id, COUNT(*) OVER() AS total FROM product_info p WHERE',
+            )
           ) {
             return runProductSearchSqlMock(sql, params);
           }
@@ -1026,7 +1034,9 @@ describe('Product & Classification (e2e)', () => {
       .query({ keyword: 'mac' })
       .expect(200);
     expect(
-      stopwordFallbackRes.body.data.items.map((item: { id: number }) => item.id),
+      stopwordFallbackRes.body.data.items.map(
+        (item: { id: number }) => item.id,
+      ),
     ).toContain(macProduct.body.data.id);
 
     // 含 BOOLEAN MODE 符号的关键词（24*40）通过安全分词命中 FULLTEXT 并精确复核；

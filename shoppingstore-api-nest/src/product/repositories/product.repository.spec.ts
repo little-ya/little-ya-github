@@ -1,10 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
-import {
-  ProductRepository,
-  type ProductRecord,
-} from './product.repository.js';
+import { ProductRepository, type ProductRecord } from './product.repository.js';
 
 function makeProductRecord(id: number, name: string): ProductRecord {
   return {
@@ -107,11 +104,11 @@ describe('ProductRepository transactional locking', () => {
 });
 
 describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot consistency', () => {
-  it('runs FULLTEXT count, page IDs, and hydration inside one RepeatableRead transaction and preserves SQL order', async () => {
-    const queryRaw = vi
-      .fn()
-      .mockResolvedValueOnce([{ total: 2n }])
-      .mockResolvedValueOnce([{ id: 20 }, { id: 10 }]);
+  it('fetches page IDs and total in one window-function query inside RepeatableRead tx and preserves SQL order', async () => {
+    const queryRaw = vi.fn().mockResolvedValueOnce([
+      { id: 20, total: 12n },
+      { id: 10, total: 12n },
+    ]);
     const findMany = vi
       .fn()
       .mockResolvedValueOnce([
@@ -150,15 +147,16 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
       isolationLevel: 'RepeatableRead',
     });
     expect(count).not.toHaveBeenCalled();
-    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
 
-    const countQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
-    const idQuery = queryRaw.mock.calls[1][0] as Prisma.Sql;
-    expect(countQuery.sql).toContain(
+    const pageQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(pageQuery.sql).toContain('SELECT p.id, COUNT(*) OVER() AS total');
+    expect(pageQuery.sql).toContain(
       'MATCH(p.product_name, p.product_detail, p.product_size) AGAINST(? IN BOOLEAN MODE)',
     );
-    expect(countQuery.sql).toContain("ESCAPE '\\\\'");
-    expect(countQuery.values).toEqual([
+    expect(pageQuery.sql).toContain("ESCAPE '\\\\'");
+    expect(pageQuery.sql).toContain('ORDER BY p.product_price ASC, p.id DESC');
+    expect(pageQuery.values).toEqual([
       '+"坚果"',
       '%坚果%',
       '%坚果%',
@@ -168,21 +166,25 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
       8,
       10,
       100,
+      5,
+      5,
     ]);
-    expect(idQuery.sql).toContain('ORDER BY p.product_price ASC, p.id DESC');
-    expect(idQuery.values.slice(-2)).toEqual([5, 5]);
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: { in: [20, 10] }, is_del: false },
       }),
     );
-    expect(result.total).toBe(2);
+    expect(result.total).toBe(12);
     expect(result.items.map((item) => item.id)).toEqual([20, 10]);
   });
 
-  it('short-circuits ID query and hydration when total is 0 in FULLTEXT path', async () => {
-    const queryRaw = vi.fn().mockResolvedValueOnce([{ total: 0n }]);
+  it('returns empty page in one query when first page has no matches, and falls back to COUNT(*) for out-of-range page', async () => {
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 3n }]);
     const findMany = vi.fn();
 
     const tx = {
@@ -194,23 +196,33 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
     } as unknown as PrismaService;
 
     const repo = new ProductRepository(prisma);
-    const result = await repo.findPage({
+
+    const firstPageEmpty = await repo.findPage({
       product_name: '旗舰手机',
       sortBy: 'create_at',
       sortOrder: 'desc',
       page: 1,
       pageSize: 10,
     });
-
-    expect(result).toEqual({ items: [], total: 0 });
+    expect(firstPageEmpty).toEqual({ items: [], total: 0 });
     expect(queryRaw).toHaveBeenCalledTimes(1);
+
+    const outOfRangePage = await repo.findPage({
+      product_name: '旗舰手机',
+      sortBy: 'create_at',
+      sortOrder: 'desc',
+      page: 2,
+      pageSize: 10,
+    });
+    expect(outOfRangePage).toEqual({ items: [], total: 3 });
+    expect(queryRaw).toHaveBeenCalledTimes(3);
+    const fallbackCountSql = queryRaw.mock.calls[2][0] as Prisma.Sql;
+    expect(fallbackCountSql.sql).toContain('SELECT COUNT(*) AS total');
     expect(findMany).not.toHaveBeenCalled();
-    const countQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
-    expect(countQuery.values).toEqual(['+"旗舰手机"', '%旗舰手机%']);
   });
 
   it('uses unified literal LIKE (ESCAPE \\) without MATCH for 1-char, stopword, wildcard, and non-ASCII Latin keywords', async () => {
-    const queryRaw = vi.fn().mockResolvedValue([{ total: 0n }]);
+    const queryRaw = vi.fn().mockResolvedValue([]);
     const findMany = vi.fn();
 
     const tx = {
@@ -242,13 +254,16 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
       });
 
       expect(queryRaw).toHaveBeenCalledTimes(1);
-      const countQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
-      expect(countQuery.sql).not.toContain('MATCH(');
-      expect(countQuery.sql).toContain("ESCAPE '\\\\'");
-      expect(countQuery.values).toEqual([
+      const pageQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
+      expect(pageQuery.sql).toContain('SELECT p.id, COUNT(*) OVER() AS total');
+      expect(pageQuery.sql).not.toContain('MATCH(');
+      expect(pageQuery.sql).toContain("ESCAPE '\\\\'");
+      expect(pageQuery.values).toEqual([
         expectedPattern,
         expectedPattern,
         expectedPattern,
+        10,
+        0,
       ]);
     }
   });
@@ -269,8 +284,7 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
     const queryRaw = vi
       .fn()
       .mockRejectedValueOnce(missingIndexError)
-      .mockResolvedValueOnce([{ total: 1n }])
-      .mockResolvedValueOnce([{ id: 5 }]);
+      .mockResolvedValueOnce([{ id: 5, total: 1n }]);
     const findMany = vi
       .fn()
       .mockResolvedValueOnce([makeProductRecord(5, '苹果充电器')]);
@@ -295,14 +309,16 @@ describe('ProductRepository.findPage FULLTEXT ngram, literal LIKE & snapshot con
     expect(result.total).toBe(1);
     expect(result.items.map((item) => item.id)).toEqual([5]);
     const firstQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
-    const fallbackCountQuery = queryRaw.mock.calls[1][0] as Prisma.Sql;
+    const fallbackPageQuery = queryRaw.mock.calls[1][0] as Prisma.Sql;
     expect(firstQuery.sql).toContain('MATCH(');
-    expect(fallbackCountQuery.sql).not.toContain('MATCH(');
-    expect(fallbackCountQuery.sql).toContain("ESCAPE '\\\\'");
+    expect(fallbackPageQuery.sql).not.toContain('MATCH(');
+    expect(fallbackPageQuery.sql).toContain("ESCAPE '\\\\'");
   });
 
   it('rethrows non-1191 database errors instead of silently falling back', async () => {
-    const queryRaw = vi.fn().mockRejectedValueOnce(new Error('connection lost'));
+    const queryRaw = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('connection lost'));
     const tx = {
       $queryRaw: queryRaw,
       product_info: { count: vi.fn(), findMany: vi.fn() },
