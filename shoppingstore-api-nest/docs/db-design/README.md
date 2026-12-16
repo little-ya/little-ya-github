@@ -28,6 +28,7 @@
 | 2026-12-10 | [外键缺失](2026-12-10-foreign-keys.md) | `permission_info`、`forget_admin_password` | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
 | 2026-12-10 | [其他结构问题](2026-12-10-structure-fixes.md) | 库存、订单号、状态类型、数量、履约时间、点赞表、时区 | 🚧 部分完成 | `prisma/sql/phase1-safe.sql` |
 | 2026-12-10 | [前端联调待办](2026-12-10-frontend-integration.md) | 重写后端后需要前端配合的变更记录 | ⏳ 持续记录 | — |
+| 2026-12-16 | [模糊搜索索引与 10 万行 EXPLAIN 实验](2026-12-16-search-indexes-and-explain.md) | `product_info` / `user_info` 搜索与排序索引、10 万行压测对比 | ✅ 已完成 | `prisma/sql/phase5-search-indexes.sql` |
 
 暂缓项：业务唯一约束（`permission_key`、`role_name`、`category_name` 等）和 `permission_info.parent_id` 自引用外键（方案已给出、暂缓实施），均不列入本轮完成范围。
 
@@ -78,6 +79,17 @@
 
 设计：[../2026-12-14-product-design.md](../2026-12-14-product-design.md)；脚本：[../../prisma/sql/phase4-product-classification-tree.sql](../../prisma/sql/phase4-product-classification-tree.sql)；校验：[../../prisma/sql/phase4-product-classification-tree-verify.sql](../../prisma/sql/phase4-product-classification-tree-verify.sql)
 
+## 已完成（2026-12-16，phase5-search-indexes）
+
+| 变更 | 验证结果 |
+|---|---|
+| `product_info` 联合索引 `(is_del, classfication_id, product_price)`、`(is_del, create_at, id)`、`(product_name)` 与 ngram 全文索引 `ft_product_info_search` | 10 万行隔离压测通过（ngram 提速 140×、`create_at DESC` 分页提速 760×），业务库校验 4 个索引存在 |
+| `user_info` 索引 `(account, is_del)` 与 `(telephone)` | 业务库校验 2 个索引存在 |
+| `ProductRepository.findPage` 检索升级 | `keyword` / `product_name` ≥ 2 字走 `FULLTEXT ngram` 预筛 + 精确 `LIKE` 复核，1 字与 InnoDB 停用词自动回退 `LIKE`，已实库验证 |
+| Prisma 模型同步 | `db pull` 同步 18 张表；build / lint / 87 单测 / 21 E2E 全部通过 |
+
+实验报告：[2026-12-16-search-indexes-and-explain.md](2026-12-16-search-indexes-and-explain.md)；脚本：[../../prisma/sql/phase5-search-indexes.sql](../../prisma/sql/phase5-search-indexes.sql)；校验：[../../prisma/sql/phase5-search-indexes-verify.sql](../../prisma/sql/phase5-search-indexes-verify.sql)
+
 ## 待完成概览
 
 - ⏳ 商品库存 `stock` 与下单原子扣减。
@@ -96,6 +108,7 @@
 2. ✅ 第二批（2026-12-10）：时间字段/软删除/审计，已完成并验证。
 3. ✅ 第三批（2026-12-14）：`user_info.password` 扩容至 `VARCHAR(255)`，随认证模块完成并验证。
 4. ✅ 第四批（2026-12-14）：`product_classfication` 新增 `parent_id` / `sort` / 自引用外键，随商品模块完成并验证。
-5. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减，随订单模块实施。
-6. ⏳ 需要业务决策：`stock` 初始值、时区历史数据是否转换。
-7. ⏳ 前端转换完成后：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。
+5. ✅ 第五批（2026-12-16）：`product_info` 与 `user_info` 模糊搜索、全文检索（ngram）与分页排序索引，含 10 万行 `EXPLAIN` 实测对比。
+6. ⏳ 需要联调：`product_count` 改 INT、`stock` 加列与下单扣减，随订单模块实施。
+7. ⏳ 需要业务决策：`stock` 初始值、时区历史数据是否转换。
+8. ⏳ 前端转换完成后：`permission_info.parent_id` 改 NULL + 外键、`order_status` 直接改 TINYINT、删除 `praise/hate` 旧列。

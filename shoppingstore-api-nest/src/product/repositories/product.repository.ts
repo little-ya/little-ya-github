@@ -3,9 +3,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { Prisma } from '../../generated/prisma/client.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { ProductSortField, SortOrder } from '../dto/query-product.dto.js';
+import {
+  buildContainsLikePattern,
+  buildNgramBooleanQuery,
+} from '../utils/ngram-search.js';
 
 export interface ProductPhotoRecord {
   id: number;
@@ -60,11 +64,49 @@ const PRODUCT_INCLUDE = {
   },
 } as const;
 
+const FULLTEXT_ORDER_BY_SQL: Record<
+  ProductSortField,
+  Record<SortOrder, Prisma.Sql>
+> = {
+  id: {
+    asc: Prisma.sql`p.id ASC`,
+    desc: Prisma.sql`p.id DESC`,
+  },
+  product_price: {
+    asc: Prisma.sql`p.product_price ASC, p.id DESC`,
+    desc: Prisma.sql`p.product_price DESC, p.id DESC`,
+  },
+  create_at: {
+    asc: Prisma.sql`p.create_at ASC, p.id DESC`,
+    desc: Prisma.sql`p.create_at DESC, p.id DESC`,
+  },
+};
+
 @Injectable()
 export class ProductRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   async findPage(
+    filter: ProductPageFilter,
+  ): Promise<{ items: ProductRecord[]; total: number }> {
+    if (filter.classificationIds && filter.classificationIds.length === 0) {
+      return { items: [], total: 0 };
+    }
+
+    // 关键词或商品名含可索引 2-gram 时，先用 FULLTEXT(ngram) 倒排索引缩小候选集，
+    // 再叠加精确 LIKE 复核，消除前导 % 慢查询且不产生跨列/停用词误召回或漏召回。
+    const booleanQuery = buildNgramBooleanQuery([
+      filter.keyword,
+      filter.product_name,
+    ]);
+    if (booleanQuery !== null) {
+      return this.findPageWithFulltext(filter, booleanQuery);
+    }
+
+    return this.findPageWithLike(filter);
+  }
+
+  private async findPageWithLike(
     filter: ProductPageFilter,
   ): Promise<{ items: ProductRecord[]; total: number }> {
     const priceFilter: Prisma.DecimalFilter<'product_info'> = {
@@ -119,6 +161,83 @@ export class ProductRepository {
         take: filter.pageSize,
       }),
     ]);
+
+    return { items, total };
+  }
+
+  private async findPageWithFulltext(
+    filter: ProductPageFilter,
+    booleanQuery: string,
+  ): Promise<{ items: ProductRecord[]; total: number }> {
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`p.is_del = 0`,
+      Prisma.sql`MATCH(p.product_name, p.product_detail, p.product_size) AGAINST(${booleanQuery} IN BOOLEAN MODE)`,
+    ];
+
+    if (filter.keyword) {
+      const keywordLike = buildContainsLikePattern(filter.keyword);
+      conditions.push(
+        Prisma.sql`(p.product_name LIKE ${keywordLike} ESCAPE '\\\\' OR p.product_detail LIKE ${keywordLike} ESCAPE '\\\\' OR p.product_size LIKE ${keywordLike} ESCAPE '\\\\')`,
+      );
+    }
+
+    if (filter.product_name) {
+      const productNameLike = buildContainsLikePattern(filter.product_name);
+      conditions.push(
+        Prisma.sql`p.product_name LIKE ${productNameLike} ESCAPE '\\\\'`,
+      );
+    }
+
+    if (filter.product_type) {
+      const productTypeLike = buildContainsLikePattern(filter.product_type);
+      conditions.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM product_classfication c WHERE c.id = p.classfication_id AND c.is_del = 0 AND c.product_type LIKE ${productTypeLike} ESCAPE '\\\\')`,
+      );
+    }
+
+    if (filter.classificationIds && filter.classificationIds.length > 0) {
+      conditions.push(
+        Prisma.sql`p.classfication_id IN (${Prisma.join(filter.classificationIds)})`,
+      );
+    }
+
+    if (filter.min_price !== undefined) {
+      conditions.push(Prisma.sql`p.product_price >= ${filter.min_price}`);
+    }
+
+    if (filter.max_price !== undefined) {
+      conditions.push(Prisma.sql`p.product_price <= ${filter.max_price}`);
+    }
+
+    const whereSql = Prisma.join(conditions, ' AND ');
+    const orderBySql = FULLTEXT_ORDER_BY_SQL[filter.sortBy][filter.sortOrder];
+    const offset = (filter.page - 1) * filter.pageSize;
+
+    const [countRows, idRows] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ total: bigint | number }>>(
+        Prisma.sql`SELECT COUNT(*) AS total FROM product_info p WHERE ${whereSql}`,
+      ),
+      this.prisma.$queryRaw<Array<{ id: number }>>(
+        Prisma.sql`SELECT p.id FROM product_info p WHERE ${whereSql} ORDER BY ${orderBySql} LIMIT ${filter.pageSize} OFFSET ${offset}`,
+      ),
+    ]);
+
+    const total = Number(countRows[0]?.total ?? 0);
+    const pageIds = idRows.map((row) => Number(row.id));
+    if (pageIds.length === 0) {
+      return { items: [], total };
+    }
+
+    const hydrated = await this.prisma.product_info.findMany({
+      where: { id: { in: pageIds }, is_del: false },
+      include: PRODUCT_INCLUDE,
+    });
+    const byId = new Map<number, ProductRecord>(
+      hydrated.map((item) => [item.id, item]),
+    );
+    const items = pageIds
+      .map((id) => byId.get(id))
+      .filter((item): item is ProductRecord => item !== undefined);
 
     return { items, total };
   }

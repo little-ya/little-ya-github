@@ -38,7 +38,7 @@ cp -n .env.example .env
 
 启动前，确认已导入本机的 `shopping_store` 数据库并创建应用账号 `nest_app`。在 `.env` 中填写该账号的 `DATABASE_URL`（避免使用 root）、`JWT_SECRET`（至少 32 位随机字符）及可选的 `LEGACY_MD5_SALT`（用于兼容旧库加盐 MD5 密码登录惰性升级）。主机支持 `127.0.0.1`、`localhost`（连接到 `127.0.0.1`）和 `[::1]`。连接串只接受 `mysql://`，请勿附加查询参数或片段。密码中的特殊字符需要做 URL 百分号编码，例如 `#` 写成 `%23`。
 
-从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4，让库结构与本项目的 Prisma 模型一致。
+从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4、Phase 5，让库结构与本项目的 Prisma 模型一致。
 
 ```bash
 pnpm start:dev     # http://localhost:3002（3000/3001 被本机其他项目占用）
@@ -97,8 +97,8 @@ src/
 └── generated/        # Prisma Client 生成产物（不提交）
 
 prisma/
-├── schema.prisma     # 数据模型（含 Phase 4 商品分类树字段）
-└── sql/              # Phase 1 / Phase 2 / Phase 3 / Phase 4 迁移与校验脚本
+├── schema.prisma     # 数据模型（含 Phase 4 商品分类树字段与 Phase 5 搜索索引）
+└── sql/              # Phase 1–5 迁移与校验脚本
 
 prisma7.config.ts     # Prisma 7 配置（读取 DATABASE_URL）
 test/                 # e2e 测试
