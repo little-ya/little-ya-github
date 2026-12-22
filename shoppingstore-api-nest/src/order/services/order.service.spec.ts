@@ -29,6 +29,7 @@ function makeOrderRecord(overrides?: Partial<OrderRecord>): OrderRecord {
     update_at: null,
     user_address: {
       id: 3,
+      user_id: 2,
       receiver_name: '张三',
       receiver_phone: '13800138000',
       province: '广东省',
@@ -126,6 +127,7 @@ describe('OrderService', () => {
       makeOrderRecord({
         user_address: {
           id: 9,
+          user_id: 2,
           receiver_name: '旧收货人',
           receiver_phone: '13900000000',
           province: '浙江省',
@@ -151,7 +153,7 @@ describe('OrderService', () => {
     );
 
     const detail = await service.findUserByOrderNo(2, 'SO000000000001');
-    expect(detail.address.is_deleted).toBe(true);
+    expect(detail.address?.is_deleted).toBe(true);
     expect(detail.items[0].product_deleted).toBe(true);
 
     repo.findActiveByOrderNo.mockResolvedValueOnce(null);
@@ -180,5 +182,38 @@ describe('OrderService', () => {
     await expect(service.findUserByOrderNo(2, 'SO_BAD')).rejects.toThrow(
       InternalServerErrorException,
     );
+  });
+
+  it('redacts foreign user_address PII as null on buyer endpoints while keeping address visible to RBAC admin', async () => {
+    const mismatchedOrder = makeOrderRecord({
+      user_id: 2,
+      user_address: {
+        id: 20,
+        user_id: 99,
+        receiver_name: '其他用户隐私姓名',
+        receiver_phone: '13999998888',
+        province: '浙江省',
+        city: '杭州市',
+        area: '西湖区',
+        address_detail: '他人详细地址',
+        is_del: false,
+      },
+    });
+
+    repo.findActiveByOrderNo.mockResolvedValueOnce(mismatchedOrder);
+    const buyerDetail = await service.findUserByOrderNo(2, 'SO_MISMATCH');
+    expect(buyerDetail.address).toBeNull();
+
+    repo.findPage.mockResolvedValueOnce({ items: [mismatchedOrder], total: 1 });
+    const buyerPage = await service.findUserPage(2, {});
+    expect(buyerPage.items[0].address).toBeNull();
+
+    repo.transitionOrder.mockResolvedValueOnce(mismatchedOrder);
+    const buyerCancelled = await service.cancelByUser(2, 'SO_MISMATCH');
+    expect(buyerCancelled.address).toBeNull();
+
+    repo.findActiveByOrderNo.mockResolvedValueOnce(mismatchedOrder);
+    const adminDetail = await service.findAdminByOrderNo('SO_MISMATCH');
+    expect(adminDetail.address?.receiver_name).toBe('其他用户隐私姓名');
   });
 });

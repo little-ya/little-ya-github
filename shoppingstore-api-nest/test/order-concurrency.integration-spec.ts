@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { ConflictException } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
+import { generateOrderNo } from '../src/order/domain/order-no.util.js';
 import { OrderStatus } from '../src/order/domain/order-status.enum.js';
 import { OrderModule } from '../src/order/order.module.js';
 import { OrderService } from '../src/order/services/order.service.js';
@@ -451,5 +452,72 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
       select: { stock: true },
     });
     expect(afterNewCancel.stock).toBe(100);
+  });
+
+  it('backfills early Phase 6 (50c95d1) orders via patch predicate on real MySQL 8 and restores stock on cancel', async () => {
+    const product = await createTestProduct('跨版本补丁回填', 100, '66.00');
+    const earlyOrderNo = generateOrderNo();
+    const createdAt = new Date('2026-12-22T08:00:00Z');
+
+    // 模拟 50c95d1 已扣减 3 件库存（100 -> 97）但刚加列时 stock_deducted 默认 0 的中间状态
+    await prisma.$executeRaw`
+      UPDATE product_info
+      SET stock = stock - 3
+      WHERE id = ${product.id} AND stock >= 3
+    `;
+    await prisma.order_info.create({
+      data: {
+        order_no: earlyOrderNo,
+        user_id: testUserId,
+        address_id: testAddressId,
+        order_total_amount: '198.00',
+        order_status: '0',
+        stock_deducted: false,
+        create_at: createdAt,
+        is_del: false,
+        created_by: testUserId,
+        order_detail_info: {
+          create: [
+            {
+              product_id: product.id,
+              product_count: 3,
+              product_price: '66.00',
+              create_at: createdAt,
+              is_del: false,
+              created_by: testUserId,
+            },
+          ],
+        },
+      },
+    });
+    createdOrderNos.push(earlyOrderNo);
+
+    // 在真实 MySQL 8 上执行与 phase6-order-stock-patch.sql 一致的精确回填语句
+    const updatedRows = await prisma.$executeRaw`
+      UPDATE order_info
+      SET stock_deducted = 1, update_at = update_at
+      WHERE order_no = ${earlyOrderNo}
+        AND created_by IS NOT NULL
+        AND created_by = user_id
+        AND REGEXP_LIKE(order_no, '^SO[0-9a-f]{32}$', 'c')
+    `;
+    expect(updatedRows).toBe(1);
+
+    const patchedOrder = await prisma.order_info.findUniqueOrThrow({
+      where: { order_no: earlyOrderNo },
+      select: { stock_deducted: true, update_at: true },
+    });
+    expect(patchedOrder.stock_deducted).toBe(true);
+    expect(patchedOrder.update_at).toBeNull();
+
+    // 升级后取消该早期 Phase 6 订单：库存必须从 97 精确回补至 100
+    const cancelled = await orderService.cancelByUser(testUserId, earlyOrderNo);
+    expect(cancelled.order_status).toBe(OrderStatus.CANCELLED);
+
+    const finalProduct = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(finalProduct.stock).toBe(100);
   });
 });

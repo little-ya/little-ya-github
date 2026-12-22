@@ -955,6 +955,79 @@ describe('Order & AdminOrder (e2e)', () => {
     expect(products[1].stock).toBe(2); // 保持 2，不得涨为 3
   });
 
+  it('redacts mismatched address PII on all buyer endpoints while preserving admin visibility', async () => {
+    const server = request(app.getHttpServer());
+
+    // 历史异常订单：属于 buyer01 (user_id=2)，但关联了 buyer02 (user_id=3) 的收货地址 id=20
+    orders.push({
+      id: 9500,
+      order_no: 'SO000000009500',
+      user_id: 2,
+      address_id: 20,
+      order_total_amount: '19.99',
+      order_status: '0',
+      order_status_code: 0,
+      pay_at: null,
+      ship_at: null,
+      return_at: null,
+      finish_at: null,
+      cancel_at: null,
+      stock_deducted: false,
+      create_at: new Date('2024-01-03T00:00:00Z'),
+      update_at: null,
+      is_del: false,
+      created_by: null,
+      updated_by: null,
+      deleted_by: null,
+    });
+    orderDetails.push({
+      id: 9500,
+      order_id: 9500,
+      product_id: 1,
+      product_count: 1,
+      product_price: '19.99',
+      create_at: new Date('2024-01-03T00:00:00Z'),
+      is_del: false,
+      created_by: null,
+      deleted_by: null,
+    });
+
+    const listRes = await server
+      .get('/orders?order_no=SO000000009500')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .expect(200);
+    expect(listRes.body.data.items[0].address).toBeNull();
+    expect(JSON.stringify(listRes.body)).not.toContain('李四');
+    expect(JSON.stringify(listRes.body)).not.toContain('13900139000');
+    expect(JSON.stringify(listRes.body)).not.toContain('文三路 8 号');
+
+    const detailRes = await server
+      .get('/orders/SO000000009500')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .expect(200);
+    expect(detailRes.body.data.address).toBeNull();
+    expect(JSON.stringify(detailRes.body)).not.toContain('13900139000');
+
+    const cancelRes = await server
+      .post('/orders/SO000000009500/cancel')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .expect(200);
+    expect(cancelRes.body.data.order_status).toBe(5);
+    expect(cancelRes.body.data.address).toBeNull();
+    expect(JSON.stringify(cancelRes.body)).not.toContain('李四');
+
+    // RBAC 管理员仍可查看原始关联地址用于审计排查
+    const adminDetailRes = await server
+      .get('/admin/orders/SO000000009500')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminDetailRes.body.data.address).toMatchObject({
+      id: 20,
+      receiver_name: '李四',
+      receiver_phone: '13900139000',
+    });
+  });
+
   it('exposes /orders and /admin/orders endpoints in Swagger OpenAPI document', async () => {
     const res = await request(app.getHttpServer())
       .get('/docs-json')

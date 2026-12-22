@@ -44,11 +44,29 @@ function parsePersistedMoneyCents(value: unknown): number {
   }
 }
 
-function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
+function toOrderDetailDto(
+  record: OrderRecord,
+  options: { enforceAddressOwner: boolean },
+): OrderDetailDto {
   const status = parseOrderStatus(
     record.order_status_code,
     record.order_status,
   );
+  const addressMatchesOrderOwner =
+    record.user_address.user_id === record.user_id;
+  const address =
+    options.enforceAddressOwner && !addressMatchesOrderOwner
+      ? null
+      : {
+          id: record.user_address.id,
+          receiver_name: record.user_address.receiver_name,
+          receiver_phone: record.user_address.receiver_phone,
+          province: record.user_address.province,
+          city: record.user_address.city,
+          area: record.user_address.area,
+          address_detail: record.user_address.address_detail,
+          is_deleted: record.user_address.is_del,
+        };
 
   return {
     order_no: record.order_no,
@@ -57,16 +75,7 @@ function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
     order_total_amount: centsToYuanNumber(
       parsePersistedMoneyCents(record.order_total_amount),
     ),
-    address: {
-      id: record.user_address.id,
-      receiver_name: record.user_address.receiver_name,
-      receiver_phone: record.user_address.receiver_phone,
-      province: record.user_address.province,
-      city: record.user_address.city,
-      area: record.user_address.area,
-      address_detail: record.user_address.address_detail,
-      is_deleted: record.user_address.is_del,
-    },
+    address,
     items: record.order_detail_info.map((detail) => {
       const unitCents = parsePersistedMoneyCents(detail.product_price);
       return {
@@ -89,14 +98,21 @@ function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
   };
 }
 
+function toBuyerOrderDetailDto(record: OrderRecord): OrderDetailDto {
+  return toOrderDetailDto(record, { enforceAddressOwner: true });
+}
+
 function toAdminOrderDetailDto(record: OrderRecord): AdminOrderDetailDto {
-  return Object.assign(toOrderDetailDto(record), {
-    buyer: {
-      id: record.user_info.id,
-      account: record.user_info.account,
-      nick_name: record.user_info.nick_name,
+  return Object.assign(
+    toOrderDetailDto(record, { enforceAddressOwner: false }),
+    {
+      buyer: {
+        id: record.user_info.id,
+        account: record.user_info.account,
+        nick_name: record.user_info.nick_name,
+      },
     },
-  });
+  );
 }
 
 @Injectable()
@@ -122,7 +138,7 @@ export class OrderService {
           addressId: dto.address_id,
           items: dto.items,
         });
-        return toOrderDetailDto(created);
+        return toBuyerOrderDetailDto(created);
       } catch (error) {
         if (isOrderNoUniqueViolation(error) && attempt < MAX_ORDER_NO_RETRIES) {
           lastError = error;
@@ -150,7 +166,7 @@ export class OrderService {
     });
 
     return buildPaginatedResult(
-      items.map(toOrderDetailDto),
+      items.map(toBuyerOrderDetailDto),
       total,
       page,
       pageSize,
@@ -168,7 +184,7 @@ export class OrderService {
     if (!record) {
       throw new NotFoundException('订单不存在');
     }
-    return toOrderDetailDto(record);
+    return toBuyerOrderDetailDto(record);
   }
 
   async pay(userId: number, orderNo: string): Promise<OrderDetailDto> {
@@ -178,7 +194,7 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
-    return toOrderDetailDto(updated);
+    return toBuyerOrderDetailDto(updated);
   }
 
   async cancelByUser(userId: number, orderNo: string): Promise<OrderDetailDto> {
@@ -188,7 +204,7 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
-    return toOrderDetailDto(updated);
+    return toBuyerOrderDetailDto(updated);
   }
 
   async confirmReceipt(
@@ -201,7 +217,7 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
-    return toOrderDetailDto(updated);
+    return toBuyerOrderDetailDto(updated);
   }
 
   async returnByUser(userId: number, orderNo: string): Promise<OrderDetailDto> {
@@ -211,7 +227,7 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
-    return toOrderDetailDto(updated);
+    return toBuyerOrderDetailDto(updated);
   }
 
   async findAdminPage(

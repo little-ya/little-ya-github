@@ -72,8 +72,13 @@ export class OrderDetailDto {
   @ApiProperty({ example: 356 })
   order_total_amount!: number;
 
-  @ApiProperty({ type: OrderAddressDto })
-  address!: OrderAddressDto;
+  @ApiProperty({
+    type: OrderAddressDto,
+    nullable: true,
+    description:
+      '收货地址；买家侧若历史订单关联地址不属于当前买家则隐藏返回 null 防止泄露他人隐私',
+  })
+  address!: OrderAddressDto | null;
 
   @ApiProperty({ type: [OrderItemDto] })
   items!: OrderItemDto[];

@@ -140,7 +140,7 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
   < prisma/sql/phase6-order-stock-verify.sql
 ```
 
-- **已应用早期 Phase 6 的库增量补齐 `stock_deducted` 与非负金额约束**：
+- **已应用早期 Phase 6 的库增量补齐 `stock_deducted` 与非负金额约束**（预检查会自动核对存量订单来源：历史 `created_by IS NULL` 且 `SO`+12 位数字旧单保持 `0`，早期 Phase 6 `created_by = user_id` 且 `SO`+32 位 hex 新单自动回填 `1` 并保护 `update_at`；若发现来源无法确证的订单则直接中止阻止升级）：
 
 ```bash
 mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \

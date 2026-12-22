@@ -30,6 +30,7 @@ function makeOrderRecord(overrides?: Partial<OrderRecord>): OrderRecord {
     update_at: null,
     user_address: {
       id: 3,
+      user_id: 2,
       receiver_name: '张三',
       receiver_phone: '13800138000',
       province: '广东省',

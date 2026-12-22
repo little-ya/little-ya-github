@@ -315,7 +315,7 @@ shoppingstore-api-nest/
 }
 ```
 - `AdminOrderDetailDto` 在 `OrderDetailDto` 基础上增加 `buyer: { id, account, nick_name }`（隐藏密码与敏感审计列）。
-- **历史脏数据兼容**：若历史订单指向已软删的 `user_address` 或 `product_info`，查询时不隐藏订单本身，仍展示既有收货信息/商品名称并通过 `address.is_deleted` 与 `item.product_deleted` 明确标注，不因软删外键导致订单列表报错。
+- **历史脏数据兼容与隐私保护**：若历史订单指向已软删的 `user_address` 或 `product_info`，查询时不隐藏订单本身，仍展示既有收货信息/商品名称并通过 `address.is_deleted` 与 `item.product_deleted` 明确标注；**但买家侧全部订单响应均校验 `user_address.user_id === order.user_id`，若历史异常订单关联了他人地址，强制将 `address` 返回 `null` 隐藏全部收货人隐私字段**（仅 RBAC 管理员端保留可见用于排查）。
 - **分页快照一致性**：`OrderRepository.findPage` 在单个 `REPEATABLE READ` 事务内执行 `count` + `findMany`，避免并发下单或软删导致 `total` 与 `items` 不一致。
 
 ---

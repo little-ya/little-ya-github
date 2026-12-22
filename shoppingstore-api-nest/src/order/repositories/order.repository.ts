@@ -32,6 +32,7 @@ export interface OrderDetailRecord {
 
 export interface OrderAddressRecord {
   id: number;
+  user_id: number;
   receiver_name: string;
   receiver_phone: string;
   province: string;
@@ -94,6 +95,7 @@ const ORDER_INCLUDE = {
   user_address: {
     select: {
       id: true,
+      user_id: true,
       receiver_name: true,
       receiver_phone: true,
       province: true,
