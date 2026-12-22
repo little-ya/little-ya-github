@@ -25,6 +25,7 @@ function makeOrderRecord(overrides?: Partial<OrderRecord>): OrderRecord {
     return_at: null,
     finish_at: null,
     cancel_at: null,
+    stock_deducted: true,
     create_at: new Date('2026-12-21T07:00:00Z'),
     update_at: null,
     user_address: {
@@ -107,6 +108,7 @@ describe('OrderRepository', () => {
         data: expect.objectContaining({
           order_total_amount: '259.97',
           order_status: '0',
+          stock_deducted: true,
         }),
       }),
     );
@@ -184,7 +186,7 @@ describe('OrderRepository', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('locks order FOR UPDATE on cancel, restores stock in product_id ASC order, and hides foreign orders as 404', async () => {
+  it('locks order FOR UPDATE on cancel, restores stock only when stock_deducted=1, and hides foreign orders as 404', async () => {
     const queryRaw = vi.fn().mockResolvedValueOnce([
       {
         id: 100,
@@ -192,6 +194,7 @@ describe('OrderRepository', () => {
         user_id: 2,
         order_status: '0',
         order_status_code: 0,
+        stock_deducted: 1,
       },
     ]);
     const executeRaw = vi.fn().mockResolvedValue(1);
@@ -229,6 +232,40 @@ describe('OrderRepository', () => {
     expect(executeRaw.mock.calls[0].slice(1)).toEqual([3, 2]);
     expect(executeRaw.mock.calls[1].slice(1)).toEqual([1, 8]);
 
+    // Legacy order (stock_deducted = 0) must NOT restore stock on cancel/return
+    executeRaw.mockClear();
+    detailFindMany.mockClear();
+    queryRaw.mockResolvedValueOnce([
+      {
+        id: 101,
+        order_no: 'SO000000000001',
+        user_id: 2,
+        order_status: '1',
+        order_status_code: 1,
+        stock_deducted: 0,
+      },
+    ]);
+    orderFindFirst.mockResolvedValueOnce(
+      makeOrderRecord({
+        id: 101,
+        order_no: 'SO000000000001',
+        order_status: '5',
+        order_status_code: 5,
+        stock_deducted: false,
+        cancel_at: new Date(),
+      }),
+    );
+
+    const legacyCancelled = await repo.transitionOrder({
+      orderNo: 'SO000000000001',
+      action: 'cancel',
+      actorUserId: 2,
+      ownerUserId: 2,
+    });
+    expect(legacyCancelled.order_status_code).toBe(OrderStatus.CANCELLED);
+    expect(detailFindMany).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
+
     // Foreign buyer receives 404
     queryRaw.mockResolvedValueOnce([
       {
@@ -237,6 +274,7 @@ describe('OrderRepository', () => {
         user_id: 2,
         order_status: '0',
         order_status_code: 0,
+        stock_deducted: 1,
       },
     ]);
     await expect(

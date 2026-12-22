@@ -50,6 +50,7 @@ interface StoredOrder {
   return_at: Date | null;
   finish_at: Date | null;
   cancel_at: Date | null;
+  stock_deducted: boolean;
   create_at: Date;
   update_at: Date | null;
   is_del: boolean;
@@ -200,6 +201,7 @@ describe('Order & AdminOrder (e2e)', () => {
                     user_id: found.user_id,
                     order_status: found.order_status,
                     order_status_code: found.order_status_code,
+                    stock_deducted: found.stock_deducted ? 1 : 0,
                   },
                 ]
               : [];
@@ -305,6 +307,7 @@ describe('Order & AdminOrder (e2e)', () => {
               address_id: number;
               order_total_amount: string;
               order_status: string;
+              stock_deducted?: boolean;
               create_at: Date;
               is_del: boolean;
               created_by: number;
@@ -335,6 +338,7 @@ describe('Order & AdminOrder (e2e)', () => {
               return_at: null,
               finish_at: null,
               cancel_at: null,
+              stock_deducted: data.stock_deducted ?? false,
               create_at: data.create_at,
               update_at: null,
               is_del: false,
@@ -865,6 +869,90 @@ describe('Order & AdminOrder (e2e)', () => {
     expect(returnRes.body.data.order_status_label).toBe('已退货');
     expect(returnRes.body.data.return_at).toBeTruthy();
     expect(products[1].stock).toBe(2);
+
+    // 4. 新旧订单混合：历史未扣库存订单（stock_deducted=false）取消与退货不得凭空增加库存
+    orders.push(
+      {
+        id: 9001,
+        order_no: 'SO000000009001',
+        user_id: 2,
+        address_id: 10,
+        order_total_amount: '39.98',
+        order_status: '1',
+        order_status_code: 1,
+        pay_at: null,
+        ship_at: null,
+        return_at: null,
+        finish_at: null,
+        cancel_at: null,
+        stock_deducted: false,
+        create_at: new Date('2024-01-01T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 9002,
+        order_no: 'SO000000009002',
+        user_id: 2,
+        address_id: 10,
+        order_total_amount: '100.00',
+        order_status: '2',
+        order_status_code: 2,
+        pay_at: null,
+        ship_at: null,
+        return_at: null,
+        finish_at: null,
+        cancel_at: null,
+        stock_deducted: false,
+        create_at: new Date('2024-01-02T00:00:00Z'),
+        update_at: null,
+        is_del: false,
+        created_by: null,
+        updated_by: null,
+        deleted_by: null,
+      },
+    );
+    orderDetails.push(
+      {
+        id: 9001,
+        order_id: 9001,
+        product_id: 1,
+        product_count: 2,
+        product_price: '19.99',
+        create_at: new Date('2024-01-01T00:00:00Z'),
+        is_del: false,
+        created_by: null,
+        deleted_by: null,
+      },
+      {
+        id: 9002,
+        order_id: 9002,
+        product_id: 2,
+        product_count: 1,
+        product_price: '100.00',
+        create_at: new Date('2024-01-02T00:00:00Z'),
+        is_del: false,
+        created_by: null,
+        deleted_by: null,
+      },
+    );
+
+    const legacyCancelRes = await server
+      .post('/orders/SO000000009001/cancel')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .expect(200);
+    expect(legacyCancelRes.body.data.order_status).toBe(5);
+    expect(products[0].stock).toBe(5); // 保持 5，不得涨为 7
+
+    const legacyReturnRes = await server
+      .post('/orders/SO000000009002/return')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .expect(200);
+    expect(legacyReturnRes.body.data.order_status).toBe(3);
+    expect(products[1].stock).toBe(2); // 保持 2，不得涨为 3
   });
 
   it('exposes /orders and /admin/orders endpoints in Swagger OpenAPI document', async () => {

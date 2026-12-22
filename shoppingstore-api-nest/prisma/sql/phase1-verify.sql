@@ -50,10 +50,11 @@ DO (SELECT 1 UNION ALL SELECT 1
     WHERE @matching_columns <> 5 OR @matching_indexes <> 4
        OR @matching_foreign_key <> 1 OR @matching_trigger <> 1);
 
+-- 兼容首次 Phase 1 迁移校验（0–3）与已应用 Phase 6 后的业务库恢复校验（0–5）
 SELECT COUNT(*) INTO @invalid_orders
 FROM order_info
 WHERE order_no IS NULL OR order_no = ''
-   OR order_status IS NULL OR CAST(order_status AS BINARY) NOT IN ('0', '1', '2', '3')
+   OR order_status IS NULL OR order_status COLLATE utf8mb4_bin NOT IN ('0', '1', '2', '3', '4', '5')
    OR NOT (order_status_code <=> CAST(order_status AS UNSIGNED));
 
 SELECT @invalid_orders AS invalid_orders;

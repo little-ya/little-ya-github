@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -33,6 +34,16 @@ import {
 
 const MAX_ORDER_NO_RETRIES = 3;
 
+function parsePersistedMoneyCents(value: unknown): number {
+  try {
+    return toCents(value);
+  } catch (error) {
+    throw new InternalServerErrorException('订单金额数据异常', {
+      cause: error,
+    });
+  }
+}
+
 function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
   const status = parseOrderStatus(
     record.order_status_code,
@@ -43,7 +54,9 @@ function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
     order_no: record.order_no,
     order_status: status,
     order_status_label: ORDER_STATUS_LABELS[status],
-    order_total_amount: centsToYuanNumber(toCents(record.order_total_amount)),
+    order_total_amount: centsToYuanNumber(
+      parsePersistedMoneyCents(record.order_total_amount),
+    ),
     address: {
       id: record.user_address.id,
       receiver_name: record.user_address.receiver_name,
@@ -55,7 +68,7 @@ function toOrderDetailDto(record: OrderRecord): OrderDetailDto {
       is_deleted: record.user_address.is_del,
     },
     items: record.order_detail_info.map((detail) => {
-      const unitCents = toCents(detail.product_price);
+      const unitCents = parsePersistedMoneyCents(detail.product_price);
       return {
         product_id: detail.product_id,
         product_name: detail.product_info.product_name,

@@ -44,7 +44,7 @@ cp -n .env.example .env
 pnpm start:dev         # http://localhost:3002（3000/3001 被本机其他项目占用）
 pnpm test              # 单元测试（离线，无需 MySQL）
 pnpm test:e2e          # HTTP 和配置检查（离线，无需启动 MySQL 或填写 .env）
-pnpm test:concurrency  # 真实 MySQL InnoDB 并发防超卖/防死锁/防双回补集成测试（需 .env 与 Phase 6）
+pnpm test:concurrency  # 真实 MySQL InnoDB 并发集成测试（需在 .env 配置独立测试库 CONCURRENCY_TEST_DATABASE_URL）
 pnpm build             # 产物在 dist/
 ```
 

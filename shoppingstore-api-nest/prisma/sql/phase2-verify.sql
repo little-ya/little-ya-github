@@ -84,7 +84,7 @@ SELECT SUM(is_del = 0 AND deleted_at IS NOT NULL) INTO @unexpected_deleted_at FR
   SELECT is_del, deleted_at FROM forget_admin_password
 ) AS all_rows;
 
--- 6. 审计字段不应有历史猜测值，预期 0
+-- 6. 审计字段非空行数统计（首次从旧库迁移预期为 0；已有 NestJS 业务写入的备份恢复时 > 0 属正常，仅输出核对不作为失败断言）
 SELECT SUM(created_by IS NOT NULL OR updated_by IS NOT NULL OR deleted_by IS NOT NULL) INTO @audit_filled_rows FROM (
   SELECT created_by, updated_by, deleted_by FROM category_info UNION ALL
   SELECT created_by, updated_by, deleted_by FROM comment_info UNION ALL
@@ -113,5 +113,4 @@ SELECT @phase2_columns AS phase2_columns, @on_update_columns AS on_update_column
 DO (SELECT 1 UNION ALL SELECT 1
     WHERE @phase2_columns <> 72 OR @on_update_columns <> 18
        OR @deleted_triggers <> 36
-       OR @missing_deleted_at <> 0 OR @unexpected_deleted_at <> 0
-       OR @audit_filled_rows <> 0);
+       OR @missing_deleted_at <> 0 OR @unexpected_deleted_at <> 0);

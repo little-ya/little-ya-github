@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 import { OrderStatus } from '../domain/order-status.enum.js';
 import type {
   OrderRecord,
@@ -20,6 +24,7 @@ function makeOrderRecord(overrides?: Partial<OrderRecord>): OrderRecord {
     return_at: null,
     finish_at: null,
     cancel_at: null,
+    stock_deducted: true,
     create_at: new Date('2026-12-21T07:00:00Z'),
     update_at: null,
     user_address: {
@@ -165,6 +170,15 @@ describe('OrderService', () => {
     repo.softDeleteTerminalOrder.mockResolvedValueOnce(false);
     await expect(service.removeByAdmin(1, 'SO_MISSING')).rejects.toThrow(
       NotFoundException,
+    );
+  });
+
+  it('throws 500 InternalServerErrorException (not 400) when persisted order amount is corrupted/negative', async () => {
+    repo.findActiveByOrderNo.mockResolvedValueOnce(
+      makeOrderRecord({ order_total_amount: '-10.00' }),
+    );
+    await expect(service.findUserByOrderNo(2, 'SO_BAD')).rejects.toThrow(
+      InternalServerErrorException,
     );
   });
 });

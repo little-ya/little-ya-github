@@ -84,17 +84,20 @@
    UPDATE product_info
    SET stock = 100, update_at = update_at;
    ```
-3. **变更 `order_detail_info.product_count` 为正整数 `INT`**：
+3. **变更 `order_detail_info.product_count` 为正整数 `INT` 并加单价非负约束**：
    ```sql
    ALTER TABLE order_detail_info
      MODIFY COLUMN product_count INT NOT NULL DEFAULT 1 COMMENT '购买数量',
-     ADD CONSTRAINT chk_order_detail_count CHECK (product_count > 0);
+     ADD CONSTRAINT chk_order_detail_count CHECK (product_count > 0),
+     ADD CONSTRAINT chk_order_detail_price CHECK (product_price >= 0);
    ```
-4. **扩展 `order_info` 履约时间列**（不修改 `order_status` 与 `order_status_code` 列定义，避免 MySQL Error 3108 `Column 'order_status' has a generated column dependency` 与多余表重建；MySQL 原生 `CAST('4' AS UNSIGNED) = 4`、`CAST('5' AS UNSIGNED) = 5` 自动在现有 `TINYINT` 生成列上生效，`0..5` 状态语义同步更新到 `docs/database-schema.md`、`prisma/schema.prisma` 注释与代码枚举）：
+4. **扩展 `order_info` 履约时间列、库存扣减标记与非负金额约束**（不修改 `order_status` 与 `order_status_code` 列定义，避免 MySQL Error 3108；`stock_deducted` 默认 `0` 表示历史未扣库存订单，新单写 `1`，避免取消/退货旧订单凭空增加库存；同时预检查并添加 `order_total_amount >= 0` 与 `order_detail_info.product_price >= 0` 约束）：
    ```sql
    ALTER TABLE order_info
      ADD COLUMN finish_at DATETIME NULL DEFAULT NULL COMMENT '完成时间' AFTER return_at,
-     ADD COLUMN cancel_at DATETIME NULL DEFAULT NULL COMMENT '取消时间' AFTER finish_at;
+     ADD COLUMN cancel_at DATETIME NULL DEFAULT NULL COMMENT '取消时间' AFTER finish_at,
+     ADD COLUMN stock_deducted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已扣减库存：0历史未扣 1已扣库存' AFTER cancel_at,
+     ADD CONSTRAINT chk_order_info_total_amount CHECK (order_total_amount >= 0);
    ```
 
 ### 执行顺序与校验标准
@@ -111,8 +114,8 @@
 ### 部分失败与回滚边界
 - **DDL 中途失败**：MySQL 8 单条 `ALTER TABLE` 原子提交，但脚本含 3 条独立 DDL + 1 条 `UPDATE`。若中途失败，保持停写并用 `SHOW CREATE TABLE` 定位已完成步骤，再决定从 `before_phase6.sql` 恢复或续跑剩余语句。
 - **原地回滚**（仅限未产生需要保留的新库存/完成取消时间数据时）：
-  - `order_info` 删除 `cancel_at`、`finish_at`；
-  - `order_detail_info` 删除 `chk_order_detail_count` 并 `MODIFY COLUMN product_count VARCHAR(255) NOT NULL`；
+  - `order_info` 删除 `chk_order_info_total_amount`、`stock_deducted`、`cancel_at`、`finish_at`；
+  - `order_detail_info` 删除 `chk_order_detail_price`、`chk_order_detail_count` 并 `MODIFY COLUMN product_count VARCHAR(255) NOT NULL`；
   - `product_info` 删除 `chk_product_info_stock` 并 `DROP COLUMN stock`。
 - **已有新业务写入后回滚**：删列将永久丢失真实库存与完成/取消时间，必须先备份再从 `before_phase6.sql` 恢复。
 
@@ -214,6 +217,7 @@ shoppingstore-api-nest/
 2. **状态机校验**：调用纯函数 `assertOrderTransition(currentStatus, action)`，非法流转抛 `409 ConflictException`（携带清晰原因，如“当前订单状态为已取消，不允许执行支付操作”）。
 3. **更新订单状态与履约时间**：写 `order_status`（数字字符串 `'1'`/`'2'`/`'3'`/`'4'`/`'5'`）、对应时间列（`pay_at` / `ship_at` / `return_at` / `finish_at` / `cancel_at`）与 `updated_by`。
 4. **按需回补库存（`cancel` / `return`）**：
+   - 仅当目标订单 `stock_deducted = 1`（实际扣过库存的新订单）时执行回补；历史未扣库存订单（`stock_deducted = 0`）仅完成状态流转与时间戳记录，绝不凭空增加库存；
    - 读取该订单下未软删的 `order_detail_info`，按 **`product_id ASC`** 排序；
    - 逐项执行 `UPDATE product_info SET stock = stock + ? WHERE id = ?`（即使商品下单后已被后台软删，仍照常回补该行库存，不阻塞合法取消/退货；同样不覆盖 `product_info.updated_by`）。
    - 因第 1 步持有 `order_info` 行 X 锁，并发的第二个取消请求在锁释放后读到 `order_status = '5'`，直接命中状态机拒绝返回 `409`，**绝不重复回补库存**。
@@ -346,11 +350,12 @@ shoppingstore-api-nest/
 2. **离线 HTTP E2E 测试（`pnpm test:e2e`，mock Prisma，无需 MySQL 与 `.env`）**：
    - 新增 `test/order.e2e-spec.ts`：覆盖 `/orders` 与 `/admin/orders` 全部路由、统一响应包裹 `{ code: 0, data, message: 'ok' }`、401/403 鉴权、买家越权 404、下单 201 与服务端计价（忽略/拒绝客户端非法字段）、库存不足 409、完整生命周期流转（`0 -> 1 -> 2 -> 4`、`0 -> 5`、`1 -> 5`、`2 -> 3`）与非法流转 409、终态软删 200 与非终态软删 409、Swagger `/docs-json` 包含 `/orders` 与 `/admin/orders` 路径。
    - 同步更新 `test/product.e2e-spec.ts` 验证 `stock` 创建/更新/返回。
-3. **真实 MySQL 并发集成测试（`pnpm test:concurrency`，连本机 `.env` MySQL）**：
-   - 新增 `test/order-concurrency.integration-spec.ts`（`vitest.config.concurrency.ts`），在隔离的测试商品与测试地址上执行并自动清理：
+3. **真实 MySQL 并发集成测试（`pnpm test:concurrency`，强制连接 `CONCURRENCY_TEST_DATABASE_URL` 指定的独立隔离测试库）**：
+   - 新增 `test/order-concurrency.integration-spec.ts`（`vitest.config.concurrency.ts`），启动前校验目标库禁止指向 `shopping_store` 或与 `DATABASE_URL` 同库，每轮创建专属临时用户/地址/商品，仅清理本轮确认创建的订单：
      - **50 并发抢购 10 件库存**：断言成功数 === 10、409 失败数 === 40、最终 `stock === 0`、落库订单数 === 10 且 `order_no` 全唯一；
      - **20 并发多商品交叉下单（`[A,B]` vs `[B,A]`）**：断言 0 次死锁（MySQL 1213）、成功数 === 5、两商品最终 `stock === 0`；
-     - **10 并发取消同一待付款订单**：断言恰好 1 次成功、9 次 `409`、库存恰好回补 1 倍（无双回补）。
+     - **10 并发取消同一待付款订单**：断言恰好 1 次成功、9 次 `409`、库存恰好回补 1 倍（无双回补）；
+     - **新旧订单混合取消**：历史未扣库存订单（`stock_deducted = 0`）取消不增加库存，同商品新订单（`stock_deducted = 1`）取消精确回补库存。
 4. **数据库迁移与静态检查验收**：
    - 本地备份 `before_phase6.sql` → 执行 `phase6-order-stock.sql` → 执行 `phase6-order-stock-verify.sql`（退出码 0）→ `pnpm prisma:pull` & `pnpm prisma:generate`。
    - `pnpm build`、`pnpm lint`、`pnpm test`、`pnpm test:e2e`、`pnpm test:concurrency` 全部退出码 0。
@@ -361,7 +366,7 @@ shoppingstore-api-nest/
 ## 8. 风险、取舍与回滚
 
 - **订单地址与商品快照取舍**：现有表结构 `order_info` 仅存 `address_id` 外键、`order_detail_info` 仅存 `product_id` + `product_price`（无 `product_name` / 收货人文本快照列）。本轮保持既有表结构不额外冗余快照列，通过 `product_price` 锁定成交价，并在查询已软删外键记录时保留历史文本 + 标注 `is_deleted` / `product_deleted`；若后续业务要求修改地址不影响历史订单展示，可在后续 Phase 单独增加快照列。
-- **MySQL 并发测试对本机库的影响**：`pnpm test:concurrency` 直接连本机 `shopping_store`，测试仅创建并清理自带唯一标识的测试商品、地址和订单，不触碰存量 44 商品与 72 历史订单；CI 无 MySQL 时只跑 `pnpm test` 与 `pnpm test:e2e`，两者完全解耦。
+- **MySQL 并发测试隔离保障**：`pnpm test:concurrency` 强制要求通过 `CONCURRENCY_TEST_DATABASE_URL` 连接独立测试库（如 `shopping_store_test`），禁止连接应用库 `shopping_store`，且仅清理本轮专属测试账号确认创建的订单；CI 无 MySQL 时只跑 `pnpm test` 与 `pnpm test:e2e`，两者完全解耦。
 - **应用层与数据库回滚**：
   - 应用层改动均在独立特性分支开发，不修改前端项目，可整分支回退。
   - 数据库层按第 3 节回滚边界操作；若已写入真实业务库存或新状态订单，先备份再从 `before_phase6.sql` 恢复。

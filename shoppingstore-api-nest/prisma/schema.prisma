@@ -92,6 +92,7 @@ model order_info {
   return_at          DateTime?           @db.DateTime(0)
   finish_at          DateTime?           @db.DateTime(0)
   cancel_at          DateTime?           @db.DateTime(0)
+  stock_deducted     Boolean             @default(false)
   create_at          DateTime            @db.DateTime(0)
   update_at          DateTime?           @db.DateTime(0)
   is_del             Boolean             @default(false)

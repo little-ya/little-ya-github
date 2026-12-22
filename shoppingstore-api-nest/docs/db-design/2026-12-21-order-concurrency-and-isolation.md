@@ -78,17 +78,18 @@ WHERE id = ? AND is_del = 0 AND stock >= ?
 
 ## 3. 本机真实 MySQL InnoDB 并发实测记录
 
-执行环境：本机 MySQL 8（`shopping_store`，已应用 Phase 6 迁移，应用账号 `nest_app`），测试命令 `pnpm test:concurrency`（[order-concurrency.integration-spec.ts](../../test/order-concurrency.integration-spec.ts)），测试后自动清理全部临时商品、地址、订单与明细，不污染业务数据。
+执行环境：独立隔离测试库（通过 `CONCURRENCY_TEST_DATABASE_URL` 指定，如 `shopping_store_test`，测试启动时强制拒绝连接 `shopping_store` 或与 `DATABASE_URL` 同库），应用账号 `nest_app`，测试命令 `pnpm test:concurrency`（[order-concurrency.integration-spec.ts](../../test/order-concurrency.integration-spec.ts)）。每次运行创建专属临时用户、地址、商品与订单，清理严格限定为本轮确认创建的订单，绝不按 `product_id` 跨订单删除明细。
 
 | 实测场景 | 并发度 | 预期结果 | 实测结果 | 耗时 | 结论 |
 |---|---|---|---|---|---|
-| 单品高并发抢购（初始 `stock = 10`，每单买 1 件） | 50 并发 | 成功 10 单、409 拒绝 40 单、最终库存 `0`、10 个 `order_no` 全唯一、明细总数 `10` | `succeeded=10`, `conflict=40`, `unexpected=0`, `finalStock=0`, `uniqueOrderNos=10`, `totalSold=10` | `80ms` | ✅ 零超卖 |
-| 多商品交叉并发下单（`[A,B]` 与 `[B,A]` 交替，初始库存各 `5`） | 20 并发 | 成功 5 单、409 拒绝 15 单、0 次 MySQL 1213 死锁、A/B 最终库存均为 `0` | `succeeded=5`, `conflict=15`, `deadlocks=0`, `finalA=0`, `finalB=0` | `22ms` | ✅ 零死锁 |
-| 并发取消同一待付款订单（含 3 件商品，下单后库存 `10 → 7`） | 10 并发 | 恰好 1 次成功、9 次 409、最终状态 `5` 且写入 `cancel_at`、库存精确回补至 `10` | `succeeded=1`, `conflict=9`, `order_status_code=5`, `cancel_at!=null`, `finalStock=10` | `9ms` | ✅ 零双回补 |
+| 单品高并发抢购（初始 `stock = 10`，每单买 1 件） | 50 并发 | 成功 10 单、409 拒绝 40 单、最终库存 `0`、10 个 `order_no` 全唯一、明细总数 `10` | `succeeded=10`, `conflict=40`, `unexpected=0`, `finalStock=0`, `uniqueOrderNos=10`, `totalSold=10` | `84ms` | ✅ 零超卖 |
+| 多商品交叉并发下单（`[A,B]` 与 `[B,A]` 交替，初始库存各 `5`） | 20 并发 | 成功 5 单、409 拒绝 15 单、0 次 MySQL 1213 死锁、A/B 最终库存均为 `0` | `succeeded=5`, `conflict=15`, `deadlocks=0`, `finalA=0`, `finalB=0` | `24ms` | ✅ 零死锁 |
+| 并发取消同一待付款订单（含 3 件商品，下单后库存 `10 → 7`） | 10 并发 | 恰好 1 次成功、9 次 409、最终状态 `5` 且写入 `cancel_at`、库存精确回补至 `10` | `succeeded=1`, `conflict=9`, `order_status_code=5`, `stock_deducted=true`, `cancel_at!=null`, `finalStock=10` | `12ms` | ✅ 零双回补 |
+| 新旧订单混合取消（历史单 `stock_deducted=0` 含 2 件 + 新单 `stock_deducted=1` 扣 3 件，初始库存 `100`） | 串行验证 | 取消历史单库存保持 `97`（不涨至 `99`）；取消新单库存精确回补回 `100` | `afterLegacyCancel=97`, `afterNewCancel=100` | `17ms` | ✅ 历史单不误增库存 |
 
 ---
 
 ## 4. 后续演进建议（第 5 周衔接）
 
 - **热点 SKU 流量削峰**：当前单库 InnoDB 行锁足以支撑常规并发（50 并发 80ms 完成），进入第 5 周引入 Redis 后，可对商品详情读请求增加缓存并设计库存变更失效策略；若未来拓展秒杀场景，可在 Redis 预扣库存 + 队列异步落库与数据库最终原子扣减双保险。
-- **超时未支付自动取消**：第 5 周接入 BullMQ 延迟任务后，超时取消直接复用 `OrderRepository.transitionOrder(action: 'adminCancel')`，因其受 `order_info FOR UPDATE` 与状态机保护，天然免疫“用户恰好在超时瞬间支付成功”的竞态冲突。
+- **超时未支付自动取消**：第 5 周接入 BullMQ 延迟任务时，**不得复用允许取消已付款待发货订单（`1 -> 5`）的 `adminCancel`**，而应在 `order-state-machine.ts` 中新增仅允许从 **`0` 待付款 → `5` 已取消** 流转的专用 `timeoutCancel` 动作（当订单已支付进入 `1` 待发货时返回 `409 Conflict`），再配合 `order_info FOR UPDATE` 行锁，才能真正免疫“用户恰好在超时瞬间支付成功”的竞态冲突。

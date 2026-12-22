@@ -5,12 +5,51 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { OrderStatus } from '../src/order/domain/order-status.enum.js';
 import { OrderModule } from '../src/order/order.module.js';
 import { OrderService } from '../src/order/services/order.service.js';
+import { parseLocalDatabaseUrl } from '../src/prisma/database-url.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
+function resolveIsolatedTestDatabaseUrl(): string {
+  const testDbUrl = process.env.CONCURRENCY_TEST_DATABASE_URL?.trim();
+  if (!testDbUrl) {
+    throw new Error(
+      'CONCURRENCY_TEST_DATABASE_URL 未配置：为防止并发测试误触应用库，必须在 .env 中配置独立隔离测试库（如 mysql://nest_app:...@127.0.0.1:3306/shopping_store_test）',
+    );
+  }
+
+  const parsedTestUrl = parseLocalDatabaseUrl(testDbUrl);
+  const testDbName = decodeURIComponent(
+    parsedTestUrl.pathname.replace(/^\//, ''),
+  )
+    .trim()
+    .toLowerCase();
+  if (!testDbName || testDbName === 'shopping_store') {
+    throw new Error(
+      'CONCURRENCY_TEST_DATABASE_URL 必须指定有效的独立测试库名（禁止为空或指向应用库 shopping_store）',
+    );
+  }
+
+  const appDbUrl = process.env.DATABASE_URL?.trim();
+  if (appDbUrl) {
+    const parsedAppUrl = parseLocalDatabaseUrl(appDbUrl);
+    const appDbName = decodeURIComponent(
+      parsedAppUrl.pathname.replace(/^\//, ''),
+    )
+      .trim()
+      .toLowerCase();
+    if (testDbName === appDbName) {
+      throw new Error(
+        `CONCURRENCY_TEST_DATABASE_URL (${testDbName}) 不能与 DATABASE_URL (${appDbName}) 指向同一个数据库`,
+      );
+    }
+  }
+
+  return testDbUrl;
+}
+
 /**
- * 真实 MySQL 并发防超卖 / 防死锁 / 防双回补集成测试。
- * 依赖本机已应用 Phase 6 迁移的 MySQL 与 .env 中的 DATABASE_URL。
+ * 真实 MySQL 并发防超卖 / 防死锁 / 防双回补 / 历史订单不误回补集成测试。
+ * 强制运行在 CONCURRENCY_TEST_DATABASE_URL 指定的独立测试库上，严禁连接应用库 shopping_store。
  * 执行命令：pnpm test:concurrency
  */
 describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
@@ -25,15 +64,15 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
   const createdOrderNos: string[] = [];
 
   beforeAll(async () => {
-    if (!process.env.DATABASE_URL) {
-      throw new Error(
-        'DATABASE_URL 未配置：请确认 shoppingstore-api-nest/.env 已就绪后再执行 pnpm test:concurrency',
-      );
-    }
+    const testDbUrl = resolveIsolatedTestDatabaseUrl();
 
     moduleRef = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({ isGlobal: true }),
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          load: [() => ({ DATABASE_URL: testDbUrl })],
+        }),
         PrismaModule,
         OrderModule,
       ],
@@ -42,24 +81,35 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
     prisma = moduleRef.get(PrismaService);
     orderService = moduleRef.get(OrderService);
 
-    const activeUser = await prisma.user_info.findFirst({
-      where: { is_del: false },
-      orderBy: { id: 'asc' },
-      select: { id: true },
-    });
     const activeClassification = await prisma.product_classfication.findFirst({
       where: { is_del: false },
       orderBy: { id: 'asc' },
       select: { id: true },
     });
-    if (!activeUser || !activeClassification) {
-      throw new Error('缺少可用的测试用户或商品分类，无法执行并发集成测试');
+    if (!activeClassification) {
+      throw new Error('独立测试库缺少可用商品分类，无法执行并发集成测试');
     }
-
-    testUserId = activeUser.id;
     testClassificationId = activeClassification.id;
 
     const now = new Date();
+    const runTag = `${Date.now()}_${Math.floor(Math.random() * 10_000)}`;
+
+    // 为本轮测试创建专属隔离用户与收货地址，确保清理范围严格限定为本轮创建的订单
+    const testUser = await prisma.user_info.create({
+      data: {
+        account: `concurrency_test_${runTag}`,
+        password: 'not-a-login-password-hash',
+        nick_name: '并发测试专用账号',
+        avatar: '/uploads/test-avatar.png',
+        telephone: '13800009999',
+        email: `concurrency_${runTag}@test.local`,
+        create_at: now,
+        is_del: false,
+      },
+      select: { id: true },
+    });
+    testUserId = testUser.id;
+
     const address = await prisma.user_address.create({
       data: {
         receiver_name: '并发测试收货人',
@@ -70,7 +120,7 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
         province: '广东省',
         city: '深圳市',
         area: '南山区',
-        address_detail: `并发测试地址-${Date.now()}`,
+        address_detail: `并发测试地址-${runTag}`,
         create_at: now,
         is_del: false,
         created_by: testUserId,
@@ -87,33 +137,29 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
     }
 
     try {
+      // 严格仅清理本轮测试确认创建的订单（通过记录的 order_no 或本轮专属 testUserId+testAddressId），
+      // 绝不按 product_id 跨订单删除明细
       const orderWhereOr = [
         ...(createdOrderNos.length > 0
           ? [{ order_no: { in: createdOrderNos } }]
           : []),
-        ...(testAddressId ? [{ address_id: testAddressId }] : []),
+        ...(testUserId && testAddressId
+          ? [{ user_id: testUserId, address_id: testAddressId }]
+          : []),
       ];
       let orderIds: number[] = [];
       if (orderWhereOr.length > 0) {
-        const createdOrders = await prisma.order_info.findMany({
+        const ownedOrders = await prisma.order_info.findMany({
           where: { OR: orderWhereOr },
           select: { id: true },
         });
-        orderIds = createdOrders.map((o) => o.id);
+        orderIds = ownedOrders.map((o) => o.id);
       }
 
-      const detailWhereOr = [
-        ...(orderIds.length > 0 ? [{ order_id: { in: orderIds } }] : []),
-        ...(createdProductIds.length > 0
-          ? [{ product_id: { in: createdProductIds } }]
-          : []),
-      ];
-      if (detailWhereOr.length > 0) {
-        await prisma.order_detail_info.deleteMany({
-          where: { OR: detailWhereOr },
-        });
-      }
       if (orderIds.length > 0) {
+        await prisma.order_detail_info.deleteMany({
+          where: { order_id: { in: orderIds } },
+        });
         await prisma.order_info.deleteMany({
           where: { id: { in: orderIds } },
         });
@@ -128,6 +174,12 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
       if (testAddressId) {
         await prisma.user_address.deleteMany({
           where: { id: testAddressId },
+        });
+      }
+
+      if (testUserId) {
+        await prisma.user_info.deleteMany({
+          where: { id: testUserId },
         });
       }
     } finally {
@@ -307,11 +359,13 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
       select: {
         order_status: true,
         order_status_code: true,
+        stock_deducted: true,
         cancel_at: true,
       },
     });
     expect(dbOrder.order_status).toBe('5');
     expect(dbOrder.order_status_code).toBe(OrderStatus.CANCELLED);
+    expect(dbOrder.stock_deducted).toBe(true);
     expect(dbOrder.cancel_at).not.toBeNull();
 
     const afterCancel = await prisma.product_info.findUniqueOrThrow({
@@ -323,5 +377,79 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
     console.info(
       `[concurrency] 10x并发取消同单(qty=3): succeeded=1, conflict=9, finalStock=10, duration=${durationMs}ms`,
     );
+  });
+
+  it('does not inflate stock when cancelling a legacy pre-Phase-6 order (stock_deducted=false) alongside new orders', async () => {
+    const product = await createTestProduct('新旧订单混合', 100, '88.00');
+    const legacyOrderNo = `SOLEGACY${Date.now()}`;
+    const now = new Date();
+
+    // 模拟历史未扣库存订单（stock_deducted = false，未动用 product.stock = 100）
+    await prisma.order_info.create({
+      data: {
+        order_no: legacyOrderNo,
+        user_id: testUserId,
+        address_id: testAddressId,
+        order_total_amount: '176.00',
+        order_status: '1',
+        stock_deducted: false,
+        create_at: now,
+        is_del: false,
+        order_detail_info: {
+          create: [
+            {
+              product_id: product.id,
+              product_count: 2,
+              product_price: '88.00',
+              create_at: now,
+              is_del: false,
+            },
+          ],
+        },
+      },
+    });
+    createdOrderNos.push(legacyOrderNo);
+
+    // 同商品再下一笔新订单（扣减 3 件 -> stock=97, stock_deducted=true）
+    const newOrder = await orderService.create(
+      {
+        address_id: testAddressId,
+        items: [{ product_id: product.id, product_count: 3 }],
+      },
+      testUserId,
+    );
+    createdOrderNos.push(newOrder.order_no);
+
+    const midProduct = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(midProduct.stock).toBe(97);
+
+    // 取消历史订单：库存保持 97（不得变成 99）
+    const legacyCancelled = await orderService.cancelByUser(
+      testUserId,
+      legacyOrderNo,
+    );
+    expect(legacyCancelled.order_status).toBe(OrderStatus.CANCELLED);
+
+    const afterLegacyCancel = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(afterLegacyCancel.stock).toBe(97);
+
+    // 取消新订单：库存精确回补 3 件回到 100
+    const newCancelled = await orderService.cancelByUser(
+      testUserId,
+      newOrder.order_no,
+    );
+    expect(newCancelled.order_status).toBe(OrderStatus.CANCELLED);
+
+    const afterNewCancel = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(afterNewCancel.stock).toBe(100);
   });
 });

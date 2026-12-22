@@ -60,6 +60,7 @@ export interface OrderRecord {
   return_at: Date | null;
   finish_at: Date | null;
   cancel_at: Date | null;
+  stock_deducted: boolean;
   create_at: Date;
   update_at: Date | null;
   user_address: OrderAddressRecord;
@@ -86,6 +87,7 @@ interface LockedOrderRow {
   user_id: number;
   order_status: string;
   order_status_code: number | null;
+  stock_deducted: number | boolean;
 }
 
 const ORDER_INCLUDE = {
@@ -322,6 +324,7 @@ export class OrderRepository {
             address_id: input.addressId,
             order_total_amount: totals.totalDecimal,
             order_status: toDbOrderStatus(OrderStatus.PENDING_PAYMENT),
+            stock_deducted: true,
             create_at: now,
             is_del: false,
             created_by: input.userId,
@@ -354,7 +357,7 @@ export class OrderRepository {
     return this.prisma.$transaction(
       async (tx) => {
         const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
-          SELECT id, order_no, user_id, order_status, order_status_code
+          SELECT id, order_no, user_id, order_status, order_status_code, stock_deducted
           FROM order_info
           WHERE order_no = ${input.orderNo}
             AND is_del = 0
@@ -386,7 +389,9 @@ export class OrderRepository {
           },
         });
 
-        if (spec.restoreStock) {
+        // 仅对实际扣减过库存的订单（stock_deducted = true）执行回补，
+        // 避免取消/退货 Phase 6 之前未扣库存的历史订单时凭空增加库存
+        if (spec.restoreStock && Boolean(Number(locked.stock_deducted))) {
           const details = await tx.order_detail_info.findMany({
             where: { order_id: Number(locked.id), is_del: false },
             select: { product_id: true, product_count: true },
