@@ -61,7 +61,7 @@ model order_detail_info {
   id            Int          @id @default(autoincrement())
   order_id      Int
   product_id    Int
-  product_count String       @db.VarChar(255)
+  product_count Int          @default(1)
   product_price Decimal      @db.Decimal(10, 2)
   create_at     DateTime     @db.DateTime(0)
   update_at     DateTime?    @db.DateTime(0)
@@ -85,11 +85,13 @@ model order_info {
   address_id         Int
   order_total_amount Decimal             @db.Decimal(10, 2)
   order_status       String              @db.VarChar(255)
-  /// 数据库 STORED 生成列（CAST(order_status AS UNSIGNED)），只读；写入会报 MySQL 3105，状态仍写 order_status
+  /// 数据库 STORED 生成列（CAST(order_status AS UNSIGNED)），只读；写入会报 MySQL 3105，状态仍写 order_status（0待付款 1待发货 2已发货 3已退货 4已完成 5已取消）
   order_status_code  Int?                @db.TinyInt
   pay_at             DateTime?           @db.DateTime(0)
   ship_at            DateTime?           @db.DateTime(0)
   return_at          DateTime?           @db.DateTime(0)
+  finish_at          DateTime?           @db.DateTime(0)
+  cancel_at          DateTime?           @db.DateTime(0)
   create_at          DateTime            @db.DateTime(0)
   update_at          DateTime?           @db.DateTime(0)
   is_del             Boolean             @default(false)
@@ -236,6 +238,7 @@ model product_info {
   product_name          String                @db.VarChar(255)
   product_size          String                @db.VarChar(255)
   product_price         Decimal               @db.Decimal(10, 2)
+  stock                 Int                   @default(0)
   product_detail        String                @db.VarChar(255)
   classfication_id      Int
   create_at             DateTime              @db.DateTime(0)

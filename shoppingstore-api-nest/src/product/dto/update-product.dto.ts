@@ -15,6 +15,7 @@ import {
   trimString,
 } from '../../common/utils/normalize-query.js';
 import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-places.validator.js';
+import { MAX_PRODUCT_STOCK } from './create-product.dto.js';
 
 export class UpdateProductDto {
   @ApiPropertyOptional({ example: '三只松鼠坚果礼盒升级版', maxLength: 255 })
@@ -45,6 +46,18 @@ export class UpdateProductDto {
   @Min(0)
   @Max(99999999.99)
   product_price?: number;
+
+  @ApiPropertyOptional({
+    example: 50,
+    minimum: 0,
+    maximum: MAX_PRODUCT_STOCK,
+    description: '可售库存（非负整数）',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(MAX_PRODUCT_STOCK)
+  stock?: number;
 
   @ApiPropertyOptional({ example: '升级大份装', maxLength: 255 })
   @ValidateIf((_, value: unknown) => value !== undefined)

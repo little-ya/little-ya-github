@@ -1,20 +1,20 @@
 # 其他结构问题修复方案（2026-12-10）
 
 > **状态：🚧 部分完成**
-> 最后更新：2026-12-10
-> 关联脚本：[../../prisma/sql/phase1-safe.sql](../../prisma/sql/phase1-safe.sql)
+> 最后更新：2026-12-22
+> 关联脚本：[../../prisma/sql/phase1-safe.sql](../../prisma/sql/phase1-safe.sql)、[../../prisma/sql/phase6-order-stock.sql](../../prisma/sql/phase6-order-stock.sql)
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
 ## 状态总览
 
 | 项 | 状态 | 完成日期 | 说明 |
 |---|---|---|---|
-| 2.1 `product_info.stock` | ⏳ 待实施 | — | 需业务确定初始库存 |
+| 2.1 `product_info.stock` | ✅ 已完成 | 2026-12-22 | `INT NOT NULL DEFAULT 0` + `CHECK (stock >= 0)`，存量 44 商品回填 100 |
 | 2.2 `order_info.order_no` | ✅ 已完成 | 2026-12-10 | 列 + 回填 + 唯一索引 + 触发器 |
-| 2.3 `order_status_code` 第一阶段 | ✅ 已完成 | 2026-12-10 | 生成列 + 索引 |
+| 2.3 `order_status_code` 第一阶段 | ✅ 已完成 | 2026-12-10 | 生成列 + 索引（兼容 0..5） |
 | 2.3 `order_status` 改 TINYINT（第二阶段） | ⏳ 待实施 | — | 等旧后端/前端退役 |
-| 2.4 `product_count` 改 INT | ⏳ 待实施 | — | 需订单联调 |
-| 2.5 `pay_at` / `ship_at` / `return_at` | 🚧 部分完成 | 2026-12-10 | 列已加；应用写入逻辑 ⏳ |
+| 2.4 `product_count` 改 INT | ✅ 已完成 | 2026-12-22 | `INT NOT NULL DEFAULT 1` + `CHECK (product_count > 0)` |
+| 2.5 `pay_at` / `ship_at` / `return_at` / `finish_at` / `cancel_at` | ✅ 已完成 | 2026-12-22 | Phase 6 补齐 `finish_at` / `cancel_at`，订单状态机写入逻辑已完成 |
 | 2.6 `post_reaction` 关联表 | ⏳ 待实施 | — | 含回填与过渡方案 |
 | 2.7 datetime 统一 UTC | ⏳ 待实施 | — | 历史数据转换需单独决策 |
 | 2.8 `int(11)` 显示宽度 | ➖ 无需处理 | — | MySQL 8.0.19+ 已忽略 |
@@ -24,10 +24,11 @@
 | 日期 | 内容 | 脚本 | 验证 |
 |---|---|---|---|
 | 2026-12-10 | `order_no`、`order_status_code`、`pay_at/ship_at/return_at` | `prisma/sql/phase1-safe.sql` | 72 行订单号回填、生成列一致、触发器实测通过 |
+| 2026-12-22 | `product_info.stock` + 存量回填 100、`order_detail_info.product_count` 改 INT、`order_info.finish_at/cancel_at` | `prisma/sql/phase6-order-stock.sql` | `phase6-order-stock-verify.sql` 与 `prisma db pull` 零偏差；真实 MySQL 并发集成测试 3/3 通过 |
 
 ## 2.1 product_info 缺库存字段
 
-**状态：⏳ 待实施。**
+**状态：✅ 已完成（2026-12-22，Phase 6）。**
 
 方案：新增 `stock`，用原子更新防止超卖：
 
@@ -122,7 +123,7 @@ ALTER TABLE order_info
 
 ## 2.4 order_detail_info.product_count 用 varchar 存数量
 
-**状态：⏳ 待实施。**
+**状态：✅ 已完成（2026-12-22，Phase 6）。**
 
 现状：75 行全部是数字（1/2/3），没有非数字值；两个前端只用于展示和乘法计算，没有严格字符串比较。直接改成 INT 风险低：
 
@@ -136,7 +137,7 @@ mysql2 返回类型会从字符串变成数字。上线前建议跑一次订单�
 
 ## 2.5 order_info 缺履约时间
 
-**状态：🚧 列已完成（2026-12-10）；应用写入逻辑 ⏳ 待实施。**
+**状态：✅ 已完成（2026-12-22，Phase 6 补齐 `finish_at` / `cancel_at` 及订单状态机写入逻辑）。**
 
 按现有状态（0 待付款、1 待发货、2 已发货、3 退货）补时间戳。已执行 SQL：
 

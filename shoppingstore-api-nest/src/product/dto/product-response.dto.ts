@@ -30,6 +30,9 @@ export class ProductItemDto {
   @ApiProperty({ example: 178 })
   product_price!: number;
 
+  @ApiProperty({ example: 100, description: '当前可售库存' })
+  stock!: number;
+
   @ApiProperty({ example: '猪肉铺，夏威夷果，纸皮核桃，杏仁，腰果' })
   product_detail!: string;
 

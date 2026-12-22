@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-14
+> 最后更新：2026-12-22
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -18,8 +18,9 @@
 | 项 | 来源 | 影响前端 | 状态 |
 |---|---|---|---|
 | 订单状态改数字类型 | `order_status` → TINYINT | 严格字符串比较全部失效 | ⏳ 待联调 |
-| 订单明细数量改数字 | `product_count` → INT | 计算/展示的类型变化 | ⏳ 待联调 |
-| 商品库存与售罄 | 新增 `product_info.stock` | 商品列表/详情需显示库存、售罄状态；下单失败提示 | ⏳ 待实现 |
+| 订单明细数量改数字 | `product_count` → INT（Phase 6 脚本就绪） | 计算/展示的类型变化 | ⏳ 待联调 |
+| 商品库存与售罄 | 新增 `product_info.stock`（Phase 6 + 商品/订单模块已实现） | 商品列表/详情需显示库存、售罄状态；下单失败（409）提示 | ⏳ 待联调 |
+| 订单模块与 6 状态机重写 | `order` 模块（`0..5` 状态、`/orders` 与 `/admin/orders`、`order_no` 路径） | 下单传参、状态枚举、状态流转按钮与 `order_no` 跳转 | ⏳ 待联调 |
 | 时间统一 UTC | datetime 列 | 展示、格式化和筛选 | ⏳ 待决策 |
 | 点赞改为关联表 | `post_reaction` 替代 `praise/hate` | 点赞/点踩接口与计数 | ⏳ 待联调 |
 | 对外订单号 | `order_no` 替代自增 id | 详情、查询、展示、跳转 | ⏳ 待联调 |
@@ -123,6 +124,25 @@
   - PC/APP 列表分页参数与返回值字段切换为 `page`/`pageSize` 与 `items`/`total`/`totalPages`；
   - 商品表单与详情读取 `classification_id` / `classification` / `photos`，分类选择器可升级消费 `/classifications/tree`（如 `el-cascader` / `el-tree-select`）；
   - PC 商品编辑页拆分为先保存商品主体（`POST /products` 或 `PATCH /products/:id`），再调用 `POST /products/:id/photos`（字段 `files`）上传图片。
+  - 商品新建/编辑表单新增可选非负整数 `stock`（默认 `0`），商品列表与详情读取 `stock` 展示库存与售罄状态。
+
+### 2.5 订单模块、库存扣减与 6 状态机
+
+- 现在：
+  - APP 下单调 `POST /orderInfo/add`（客户端直接传 `order_total_amount`、`order_status`、含 `product_price` 的 `productList`），查订单调 `GET /orderInfo/getOrderListForUser`；PC 端调 `GET /orderInfo/getListByPage` 与 `DELETE /orderInfo/deleteById/:id`（按自增 `id` 定位），状态仅 `'0'`–`'3'` 字符串。
+- 目标（2026-12-22 订单模块已实现）：
+  - 对外统一以不透明唯一订单号 `order_no` 定位订单，响应不再暴露内部自增 `id`；`order_status` 返回数字 `0..5`（`0` 待付款、`1` 待发货、`2` 已发货、`3` 已退货、`4` 已完成、`5` 已取消）并附带 `order_status_label` 与 `pay_at` / `ship_at` / `return_at` / `finish_at` / `cancel_at`；`product_count` 返回整数。
+  - 买家侧接口（JWT 鉴权，严格隔离本人订单，他人订单返回 `404`）：
+    - `POST /orders`（仅传 `{ address_id, items: [{ product_id, product_count }] }`，服务端原子扣库存并权威计价；库存不足返回 `409 Conflict`）
+    - `GET /orders`、`GET /orders/:orderNo`
+    - `POST /orders/:orderNo/pay`（`0 -> 1`）、`POST /orders/:orderNo/cancel`（`0/1 -> 5` 回补库存）、`POST /orders/:orderNo/confirm`（`2 -> 4`）、`POST /orders/:orderNo/return`（`2 -> 3` 回补库存）
+  - 管理侧接口（RBAC 权限）：
+    - `GET /admin/orders`、`GET /admin/orders/:orderNo`（`orderInfo:getListByPage`）
+    - `POST /admin/orders/:orderNo/ship`（`1 -> 2`）、`POST /admin/orders/:orderNo/cancel`（`0/1 -> 5` 回补库存）（`orderInfo:update`）
+    - `DELETE /admin/orders/:orderNo`（`orderInfo:deleteById`，仅允许软删终态 `3`/`4`/`5`，非终态返回 `409`）
+- 前端要改：
+  - APP 结算页改为调用 `POST /orders`（不再上传前端计算的 `order_total_amount` / `product_price` / `order_status`），下单后跳转支付调用 `POST /orders/:orderNo/pay`，并对 `409` 库存不足给出明确提示；
+  - APP 我的订单页与 PC 订单列表改为消费数字 `order_status`（`0..5`）和 `order_no`，补齐发货、取消、确认收货、退货操作按钮，删除按钮改为调用 `DELETE /admin/orders/:orderNo`。
 
 ## 3. 持续补充规则
 

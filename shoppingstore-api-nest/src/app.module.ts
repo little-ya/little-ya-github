@@ -5,6 +5,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
 import { TransformResponseInterceptor } from './common/interceptors/transform-response.interceptor.js';
+import { OrderModule } from './order/order.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductModule } from './product/product.module.js';
 import { StorageModule } from './storage/storage.module.js';
@@ -16,6 +17,7 @@ import { StorageModule } from './storage/storage.module.js';
     AuthModule,
     StorageModule,
     ProductModule,
+    OrderModule,
   ],
   controllers: [AppController],
   providers: [

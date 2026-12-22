@@ -27,6 +27,7 @@ interface StoredProduct {
   product_name: string;
   product_size: string;
   product_price: number;
+  stock: number;
   product_detail: string;
   classfication_id: number;
   create_at: Date;
@@ -541,6 +542,7 @@ describe('Product & Classification (e2e)', () => {
               product_name: data.product_name,
               product_size: data.product_size,
               product_price: data.product_price,
+              stock: data.stock ?? 0,
               product_detail: data.product_detail,
               classfication_id: data.classfication_id,
               create_at: data.create_at,
@@ -749,6 +751,7 @@ describe('Product & Classification (e2e)', () => {
         product_name: 'iPhone 16 Pro',
         product_size: '256G',
         product_price: 7999,
+        stock: 100,
         product_detail: '钛金属旗舰手机',
         classfication_id: 2,
         create_at: new Date('2024-02-01T00:00:00Z'),
@@ -763,6 +766,7 @@ describe('Product & Classification (e2e)', () => {
         product_name: '历史遗留商品',
         product_size: '1件',
         product_price: 100,
+        stock: 100,
         product_detail: '引用已软删分类的商品',
         classfication_id: 9,
         create_at: new Date('2024-02-02T00:00:00Z'),
@@ -1192,6 +1196,20 @@ describe('Product & Classification (e2e)', () => {
       .expect(201);
     const createdId = createdRes.body.data.id as number;
     expect(createdRes.body.data.photos).toHaveLength(1);
+    expect(createdRes.body.data.stock).toBe(0);
+
+    await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ stock: -1 })
+      .expect(400);
+
+    const patchStockRes = await request(app.getHttpServer())
+      .patch(`/products/${createdId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ stock: 42 })
+      .expect(200);
+    expect(patchStockRes.body.data.stock).toBe(42);
 
     await request(app.getHttpServer())
       .patch(`/products/${createdId}`)
