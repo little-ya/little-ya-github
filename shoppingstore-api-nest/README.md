@@ -38,13 +38,14 @@ cp -n .env.example .env
 
 启动前，确认已导入本机的 `shopping_store` 数据库并创建应用账号 `nest_app`。在 `.env` 中填写该账号的 `DATABASE_URL`（避免使用 root）、`JWT_SECRET`（至少 32 位随机字符）及可选的 `LEGACY_MD5_SALT`（用于兼容旧库加盐 MD5 密码登录惰性升级）。主机支持 `127.0.0.1`、`localhost`（连接到 `127.0.0.1`）和 `[::1]`。连接串只接受 `mysql://`，请勿附加查询参数或片段。密码中的特殊字符需要做 URL 百分号编码，例如 `#` 写成 `%23`。
 
-从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4、Phase 5，让库结构与本项目的 Prisma 模型一致。
+从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4、Phase 5、Phase 6，让库结构与本项目的 Prisma 模型一致。
 
 ```bash
-pnpm start:dev     # http://localhost:3002（3000/3001 被本机其他项目占用）
-pnpm test          # 单元测试
-pnpm test:e2e      # HTTP 和配置检查，无需启动 MySQL 或填写 .env
-pnpm build         # 产物在 dist/
+pnpm start:dev         # http://localhost:3002（3000/3001 被本机其他项目占用）
+pnpm test              # 单元测试（离线，无需 MySQL）
+pnpm test:e2e          # HTTP 和配置检查（离线，无需启动 MySQL 或填写 .env）
+pnpm test:concurrency  # 真实 MySQL InnoDB 并发集成测试（需在 .env 配置独立测试库 CONCURRENCY_TEST_DATABASE_URL）
+pnpm build             # 产物在 dist/
 ```
 
 ## 数据库
@@ -63,6 +64,8 @@ pnpm build         # 产物在 dist/
 - `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，支持关键词、分类子树、价格区间与排序）
 - `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限）
 - `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + 本地存储，预留 MinIO 切换接口）与软删
+- `POST /orders`、`GET /orders`、`GET /orders/:orderNo`、`POST /orders/:orderNo/pay|cancel|confirm|return`：买家侧下单（原子扣库存 + 服务端计价 + 对外 `order_no`）、订单查询与状态机流转
+- `GET /admin/orders`、`GET /admin/orders/:orderNo`、`POST /admin/orders/:orderNo/ship|cancel`、`DELETE /admin/orders/:orderNo`：管理侧订单查询、发货、取消与终态软删（需对应 `orderInfo:*` 权限）
 - `GET /docs`：Swagger 接口文档（非生产环境启用）
 
 ## 迁移范围
@@ -76,7 +79,7 @@ pnpm build         # 产物在 dist/
 | `categoryInfoRouter` / `postInfoRouter` / `postImgInfoRouter` | `post` | 待迁移 |
 | `commentInfoRouter` | `comment` | 待迁移 |
 | `shoppingCarRouter` | `cart` | 待迁移 |
-| `orderInfoRouter` / `orderDetailInfoService` | `order` | 待迁移 |
+| `orderInfoRouter` / `orderDetailInfoService` | `order` | 已完成（库存扣减防超卖、事务下单、`order_no`、6 状态机与并发集成测试） |
 | `userAddressRouter` | `address` | 待迁移 |
 | `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 鉴权 Guard 与权限树已就绪（管理 CRUD 待迁移） |
 
@@ -92,19 +95,21 @@ src/
 ├── common/           # 统一响应拦截器、查询归一化、分页 DTO 与正整数管道
 ├── storage/          # 存储接口抽象与本地磁盘实现（预留 MinIO 切换）
 ├── auth/             # 认证模块、JWT 策略与 RBAC Guard
-├── product/          # 商品、分类树与图片上传模块（Controller/Service/Repository）
+├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
+├── order/            # 订单模块、6 状态机、防超卖扣减与管理侧 RBAC 接口
 ├── prisma/           # PrismaModule / PrismaService
 └── generated/        # Prisma Client 生成产物（不提交）
 
 prisma/
-├── schema.prisma     # 数据模型（含 Phase 4 商品分类树字段与 Phase 5 搜索索引）
-└── sql/              # Phase 1–5 迁移与校验脚本
+├── schema.prisma     # 数据模型（含 Phase 4–6 分类树、索引与订单库存字段）
+└── sql/              # Phase 1–6 迁移与校验脚本
 
 prisma7.config.ts     # Prisma 7 配置（读取 DATABASE_URL）
-test/                 # e2e 测试
+test/                 # 离线 e2e 测试与真实 MySQL 并发集成测试
 docs/
 ├── 2026-12-11-auth-design.md    # 认证与 RBAC 鉴权底座设计
 ├── 2026-12-14-product-design.md # 商品模块、分类树、图片上传与统一响应设计
+├── 2026-12-21-order-design.md   # 订单模块、库存防超卖与状态机设计
 ├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
 ├── database-recovery.md         # 数据库恢复步骤
 ├── db-design/                   # 数据库演进与前端联调待办

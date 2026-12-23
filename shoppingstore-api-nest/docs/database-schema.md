@@ -16,14 +16,14 @@
 | comment_info | 帖子评论 | 12 | 2014 | 2 |
 | forget_admin_password | 管理员找回密码 | 10 | 0 | 1 |
 | order_detail_info | 订单明细 | 12 | 75 | 2 |
-| order_info | 订单 | 17 | 72 | 2 |
+| order_info | 订单 | 20 | 72 | 2 |
 | permission_info | 菜单/按钮权限（树形） | 17 | 45 | 0 |
 | photo_info | 商品图片 | 10 | 79 | 1 |
 | post_img_info | 帖子图片 | 10 | 351 | 1 |
 | post_info | 社区帖子 | 13 | 77 | 2 |
 | product_classfication | 商品分类（树形） | 11 | 15 | 1 |
 | product_comment | 商品评价 | 12 | 5 | 3 |
-| product_info | 商品 | 13 | 44 | 1 |
+| product_info | 商品 | 14 | 44 | 1 |
 | role_info | 角色 | 9 | 8 | 0 |
 | role_permission_info | 角色-权限关联 | 10 | 535 | 2 |
 | shopping_car | 购物车 | 12 | 94 | 2 |
@@ -125,8 +125,8 @@ erDiagram
 | `id` | int(11) | 否 |  | 自增 |
 | `order_id` | int(11) | 否 |  | 订单号 外键 |
 | `product_id` | int(11) | 否 |  | 商品id 外键 |
-| `product_count` | varchar(255) | 否 |  | 商品数量 |
-| `product_price` | decimal(10, 2) | 否 |  |  |
+| `product_count` | int | 否 | 1 | 购买数量（CHECK `product_count > 0`，2026-12-22 phase6） |
+| `product_price` | decimal(10, 2) | 否 |  | 成交单价（CHECK `product_price >= 0`，2026-12-22 phase6） |
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
@@ -147,12 +147,15 @@ erDiagram
 | `order_no` | varchar(40) | 否 | '' | 对外订单号，唯一 |
 | `user_id` | int(11) | 否 |  | 用户id 外键 |
 | `address_id` | int(11) | 否 |  | 地址外键 |
-| `order_total_amount` | decimal(10, 2) | 否 |  |  |
-| `order_status` | varchar(255) | 否 |  | 订单状态 0待付款  1未发货 2发货 3退货 |
+| `order_total_amount` | decimal(10, 2) | 否 |  | 订单总金额（CHECK `order_total_amount >= 0`，2026-12-22 phase6） |
+| `order_status` | varchar(255) | 否 |  | 订单状态：0待付款 1待发货 2已发货 3已退货 4已完成 5已取消 |
 | `order_status_code` | tinyint | 是 | 生成列 | `CAST(order_status AS UNSIGNED)` 的 STORED 生成列，只读 |
 | `pay_at` | datetime | 是 | NULL | 支付时间 |
 | `ship_at` | datetime | 是 | NULL | 发货时间 |
 | `return_at` | datetime | 是 | NULL | 退货时间 |
+| `finish_at` | datetime | 是 | NULL | 完成时间（2026-12-22 phase6） |
+| `cancel_at` | datetime | 是 | NULL | 取消时间（2026-12-22 phase6） |
+| `stock_deducted` | tinyint(1) | 否 | 0 | 是否已扣减库存：0历史未扣 1新单已扣（2026-12-22 phase6） |
 | `create_at` | datetime | 否 |  |  |
 | `update_at` | datetime | 是 | NULL |  |
 | `is_del` | tinyint(1) | 否 | 0 |  |
@@ -302,6 +305,7 @@ erDiagram
 | `product_name` | varchar(255) | 否 |  |  |
 | `product_size` | varchar(255) | 否 |  |  |
 | `product_price` | decimal(10, 2) | 否 |  |  |
+| `stock` | int | 否 | 0 | 可售库存（CHECK `stock >= 0`，2026-12-22 phase6 存量回填 100） |
 | `product_detail` | varchar(255) | 否 |  | 商品详情 |
 | `classfication_id` | int(11) | 否 |  | 商品分类的id 外键 |
 | `create_at` | datetime | 否 |  |  |

@@ -45,12 +45,12 @@
 
 ## 第 4 周：订单模块（核心）
 
-- [ ] 新增库存字段与扣减逻辑，防超卖
-- [ ] 用 `prisma.$transaction` 实现下单：校验库存 → 扣减 → 建订单 → 建明细
-- [ ] 生成对外订单号（不用自增 id）
-- [ ] 订单状态机（待付款/待发货/已发货/已完成/已取消）
-- [ ] 写一个并发下单测试，验证不会超卖
-- [ ] 记录：事务隔离级别、脏读/幻读在本场景的表现
+- [x] 新增库存字段与扣减逻辑，防超卖（Phase 6 `product_info.stock` + 存量回填 `100` + `UPDATE ... WHERE stock >= ?` 原子扣减）
+- [x] 用 `prisma.$transaction` 实现下单：校验库存 → 扣减 → 建订单 → 建明细（含 `user_address FOR SHARE` 归属校验、按 `product_id ASC` 锁序防死锁与服务端整数分计价）
+- [x] 生成对外订单号（不用自增 id：应用层 `SO` + 32 位 hex UUID + 唯一冲突重试，对外全路由按 `:orderNo` 定位）
+- [x] 订单状态机（保留历史 `0` 待付款 / `1` 待发货 / `2` 已发货 / `3` 已退货并扩展 `4` 已完成 / `5` 已取消，补 `finish_at` / `cancel_at` 与取消/退货回补库存）
+- [x] 写一个并发下单测试，验证不会超卖（真实 MySQL 集成测试 `pnpm test:concurrency`：50 并发抢 10 库存零超卖、20 并发交叉下单零死锁、10 并发取消零双回补）
+- [x] 记录：事务隔离级别、脏读/幻读在本场景的表现（见 `docs/db-design/2026-12-21-order-concurrency-and-isolation.md`）
 
 ## 第 5 周：缓存、队列、测试、文档
 
@@ -70,11 +70,11 @@
 
 ## 已知技术债（来自旧库分析）
 
-- [ ] `product_info` 没有库存字段（随订单模块，第 4 周）
+- [x] `product_info` 没有库存字段（Phase 6 已加 `stock` 与非负 CHECK 约束，存量回填 `100`）
 - [x] `order_info` 没有对外订单号（phase1：`order_no` + 唯一索引 + 触发器）
 - [x] `order_status` 用 varchar 存数字：第一阶段只读生成列 `order_status_code` + 索引（phase1）
 - [ ] `order_status` 第二阶段：改 `TINYINT` 并删生成列（等前端切到新接口）
-- [ ] `order_detail_info.product_count` 用 varchar 存数量（随订单模块）
+- [x] `order_detail_info.product_count` 用 varchar 存数量（Phase 6 已改 `INT NOT NULL DEFAULT 1` + `CHECK (product_count > 0)`）
 - [ ] `post_info.praise/hate` 用 longtext 存用户列表
 - [x] `permission_info.parent_id` 无索引（phase1 已建 `idx_permission_parent`；自引用外键暂缓）
 - [ ] 全库缺业务唯一约束（权限标识、角色名、分类名；暂缓，方案见 db-design README）

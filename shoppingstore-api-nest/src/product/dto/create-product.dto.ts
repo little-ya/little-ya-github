@@ -20,6 +20,7 @@ import { IsMaxDecimalPlaces } from '../../common/validators/is-max-decimal-place
 import { IsSafePhotoUrl } from '../../common/validators/is-safe-photo-url.validator.js';
 
 export const MAX_PRODUCT_PHOTOS = 9;
+export const MAX_PRODUCT_STOCK = 99_999_999;
 
 export class CreateProductDto {
   @ApiProperty({ example: '三只松鼠坚果大礼包', maxLength: 255 })
@@ -47,6 +48,19 @@ export class CreateProductDto {
   @Min(0)
   @Max(99999999.99)
   product_price!: number;
+
+  @ApiPropertyOptional({
+    example: 100,
+    minimum: 0,
+    maximum: MAX_PRODUCT_STOCK,
+    default: 0,
+    description: '可售库存（非负整数，默认 0）',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(MAX_PRODUCT_STOCK)
+  stock?: number;
 
   @ApiProperty({ example: '包含核桃、夏威夷果、腰果', maxLength: 255 })
   @Transform(trimString)

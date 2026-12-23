@@ -49,6 +49,7 @@ function toProductDto(record: ProductRecord): ProductItemDto {
     product_name: record.product_name,
     product_size: record.product_size,
     product_price: Number(record.product_price),
+    stock: record.stock,
     product_detail: record.product_detail,
     classification_id: record.classfication_id,
     classification,
@@ -135,6 +136,7 @@ export class ProductService {
       product_name: dto.product_name,
       product_size: dto.product_size,
       product_price: dto.product_price,
+      stock: dto.stock ?? 0,
       product_detail: dto.product_detail,
       classfication_id: dto.classification_id,
       created_by: userId,
@@ -153,6 +155,7 @@ export class ProductService {
       dto.product_name !== undefined ||
       dto.product_size !== undefined ||
       dto.product_price !== undefined ||
+      dto.stock !== undefined ||
       dto.product_detail !== undefined ||
       dto.classification_id !== undefined;
     if (!hasField) {
@@ -169,6 +172,7 @@ export class ProductService {
       ...(dto.product_price !== undefined
         ? { product_price: dto.product_price }
         : {}),
+      ...(dto.stock !== undefined ? { stock: dto.stock } : {}),
       ...(dto.product_detail !== undefined
         ? { product_detail: dto.product_detail }
         : {}),

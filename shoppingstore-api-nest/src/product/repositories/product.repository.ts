@@ -22,6 +22,7 @@ export interface ProductRecord {
   product_name: string;
   product_size: string;
   product_price: unknown;
+  stock: number;
   product_detail: string;
   classfication_id: number;
   create_at: Date;
@@ -316,6 +317,7 @@ export class ProductRepository {
     product_name: string;
     product_size: string;
     product_price: number;
+    stock: number;
     product_detail: string;
     classfication_id: number;
     created_by: number;
@@ -338,6 +340,7 @@ export class ProductRepository {
           product_name: data.product_name,
           product_size: data.product_size,
           product_price: data.product_price,
+          stock: data.stock,
           product_detail: data.product_detail,
           classfication_id: data.classfication_id,
           create_at: now,
@@ -369,6 +372,7 @@ export class ProductRepository {
       product_name?: string;
       product_size?: string;
       product_price?: number;
+      stock?: number;
       product_detail?: string;
       classfication_id?: number;
       updated_by: number;

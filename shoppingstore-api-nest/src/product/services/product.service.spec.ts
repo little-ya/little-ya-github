@@ -17,6 +17,7 @@ function makeProduct(overrides?: Partial<ProductRecord>): ProductRecord {
     product_name: '三只松鼠大礼包',
     product_size: '1斤',
     product_price: 178,
+    stock: 100,
     product_detail: '坚果礼盒',
     classfication_id: 7,
     create_at: new Date('2024-01-01T00:00:00Z'),
@@ -93,8 +94,39 @@ describe('ProductService', () => {
     const detail = await service.findById(15);
 
     expect(detail.id).toBe(15);
+    expect(detail.stock).toBe(100);
     expect(detail.classification_id).toBe(9);
     expect(detail.classification).toBeNull();
+  });
+
+  it('defaults stock to 0 on create and allows stock-only PATCH update', async () => {
+    productRepo.createWithPhotos.mockResolvedValueOnce(
+      makeProduct({ id: 30, stock: 0 }),
+    );
+    const created = await service.create(
+      {
+        product_name: '默认库存商品',
+        product_size: '1件',
+        product_price: 50,
+        product_detail: '详情',
+        classification_id: 7,
+      },
+      1,
+    );
+    expect(productRepo.createWithPhotos).toHaveBeenCalledWith(
+      expect.objectContaining({ stock: 0 }),
+    );
+    expect(created.stock).toBe(0);
+
+    productRepo.updateActive.mockResolvedValueOnce(
+      makeProduct({ id: 30, stock: 25 }),
+    );
+    const updated = await service.update(30, { stock: 25 }, 1);
+    expect(productRepo.updateActive).toHaveBeenCalledWith(30, {
+      stock: 25,
+      updated_by: 1,
+    });
+    expect(updated.stock).toBe(25);
   });
 
   it('returns empty 200 page when filtering by a missing or soft-deleted classification_id', async () => {

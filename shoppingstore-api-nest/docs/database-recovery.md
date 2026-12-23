@@ -81,7 +81,10 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
   < prisma/sql/phase2-verify.sql
 ```
 
-校验脚本必须用 `root` 或具备 `TRIGGER` 权限的迁移账号：应用账号读不到 `information_schema.TRIGGERS`，会把 36 个触发器误报为 0。成功时应显示 72 个新增列、18 个 `ON UPDATE` 列、36 个触发器，三层回填与审计检查均为 0。
+校验脚本必须用 `root` 或具备 `TRIGGER` 权限的迁移账号：应用账号读不到 `information_schema.TRIGGERS`，会把 36 个触发器误报为 0。成功时应显示 72 个新增列、18 个 `ON UPDATE` 列、36 个触发器，且 `missing_deleted_at = 0`、`unexpected_deleted_at = 0`。
+
+- **首次从原始旧备份迁移**：除上述强断言外，人工核对输出中的 `audit_filled_rows = 0`（确认历史数据未填入猜测审计人）。
+- **从已产生 NestJS 业务数据的备份恢复**：新接口已写入 `created_by` / `updated_by` / `deleted_by`，此时 `audit_filled_rows > 0` 属正常现象；校验脚本仅将其输出供核对，不会误报失败。
 
 从已应用 Phase 2 的备份恢复时跳过迁移命令，只执行 `phase2-verify.sql`。备份会带入触发器的 `DEFINER`，目标实例需要存在该账号；否则由管理员用迁移账号在该实例重建 36 个触发器。
 
@@ -124,7 +127,38 @@ mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
 
 校验成功时应显示 `product_btree_ok = 3`、`product_fulltext_ok = 1`、`ngram_token_size = 2`、`ngram_probe_ok = 1`、`user_btree_ok = 2` 且业务表行数均 > 0（其中 `ngram_probe_ok` 用 2 字中文子串探针核对解析器确为 `WITH PARSER ngram`，避免普通全文索引漏检）。回滚 `ft_product_info_search` 时须先回滚应用代码再删索引。
 
-### 8. 验证触发器和应用访问
+### 8. 应用 Phase 6（订单库存、数量整型、履约时间与扣减标记）并校验
+
+为 `product_info` 新增 `stock` 列（`INT NOT NULL DEFAULT 0` + `CHECK (stock >= 0)`，存量商品一次性回填为 `100` 且保留历史 `update_at`），将 `order_detail_info.product_count` 改为 `INT NOT NULL DEFAULT 1` + `CHECK (product_count > 0)` 并增加 `product_price >= 0` 约束，为 `order_info` 新增 `finish_at` / `cancel_at`、`stock_deducted`（`TINYINT(1) NOT NULL DEFAULT 0`，区分历史未扣库存订单与新下单已扣库存订单，避免取消/退货旧订单凭空增加库存）与 `order_total_amount >= 0` 约束（不修改 `order_status` 列以避免触发生成列依赖错误 3108）。
+
+- **从 Phase 5 全新升级（未应用过 Phase 6）**：
+
+```bash
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase6-order-stock.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase6-order-stock-verify.sql
+```
+
+- **已应用早期 Phase 6 的库增量补齐 `stock_deducted` 与非负金额约束**（预检查会自动核对存量订单来源：历史 `created_by IS NULL` 且 `SO`+12 位数字旧单保持 `0`，早期 Phase 6 `created_by = user_id` 且 `SO`+32 位 hex 新单自动回填 `1` 并保护 `update_at`；若发现来源无法确证的订单则直接中止阻止升级）：
+
+```bash
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase6-order-stock-patch.sql &&
+mysql --protocol=SOCKET --batch --skip-force -u root -p shopping_store \
+  < prisma/sql/phase6-order-stock-verify.sql
+```
+
+校验成功时应显示 `stock_col_ok = 1`、`stock_chk_ok = 1`、`count_col_ok = 1`、`count_chk_ok = 1`、`detail_price_chk_ok = 1`、`finish_at_ok = 1`、`cancel_at_ok = 1`、`stock_deducted_ok = 1`、`order_amount_chk_ok = 1`、`negative_stock_rows = 0`、`non_positive_count_rows = 0`、`negative_order_total_rows = 0`、`negative_detail_price_rows = 0` 且三张业务表行数均 > 0，并输出按状态与 `stock_deducted` 分组的订单分布供核对。
+
+### 区分「首次迁移校验」与「含业务数据的备份恢复校验」
+
+| 场景 | 适用脚本与预期 |
+|---|---|
+| 首次从原始 `shopping_store.sql` 逐阶段迁移 | 依次执行 Phase 1–6 迁移与校验脚本；在 Phase 1 阶段订单状态均为 `0–3`，在 Phase 2 阶段核对 `audit_filled_rows = 0`，在 Phase 6 阶段存量商品库存均为 `100` 且历史订单 `stock_deducted = 0`。 |
+| 恢复已含 Phase 6 数据与 NestJS 业务写入的备份 | 跳过迁移 DDL，仅按需重跑各阶段 `*-verify.sql`：`phase1-verify.sql` 兼容 `0–5` 状态码；`phase2-verify.sql` 校验列/触发器/软删一致性并输出 `audit_filled_rows`（`> 0` 正常）；`phase6-order-stock-verify.sql` 允许 `stock_deducted` 同时存在 `0`（历史）与 `1`（新单）。 |
+
+### 9. 验证触发器和应用访问
 
 已迁移的备份会带入触发器的 `DEFINER`。导入前核对该账号在目标实例存在，并对 `order_info` 持有 `TRIGGER`、`SELECT` 和 `UPDATE` 权限。若需要更换定义者，由管理员在私有备份副本中调整该触发器的定义，再从空库完整导入。若导入已经完成但触发器无法执行，保持停写，由目标实例长期保留的账号按迁移脚本第 5.2 步重建触发器。
 
@@ -147,7 +181,7 @@ MySQL 每条结构变更单独提交。脚本中止后保持停写，保留报�
 - Phase 2 中途失败时保持停写：脚本每条 DDL 自动提交，重跑会卡在已存在的列。先用 `SHOW CREATE TABLE` 确认每张表已有什么，再按备份恢复到独立库重来，或从第一张缺列的表继续执行并跳过已有对象。`phase2-verify.sql` 会指出结构或回填缺哪一块。
 - Phase 2 回填只写 `deleted_at`，并用 `update_at = update_at` 抑制 `ON UPDATE`；确认历史删除行的 `update_at` 未被刷新后再恢复写入。
 
-续跑后重新执行第 3、4、5、6、7 步的结构校验与第 8 步的应用验证。
+续跑后重新执行第 3、4、5、6、7、8 步的结构校验与第 9 步的应用验证。
 
 ## MySQL 5.7 导出文件的兼容性
 
