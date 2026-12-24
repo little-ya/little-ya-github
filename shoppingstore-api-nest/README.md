@@ -28,6 +28,39 @@
 
 ## 运行
 
+### 启动方式、环境与附件存储速查
+
+本项目的「代码运行位置」与「附件存储位置」是解耦的：后端既可以在**宿主机（本机 Mac/PC 终端）**直接运行，也可以打包到 **Docker 容器**运行；附件存储则通过 `STORAGE_DRIVER` 在**本地磁盘（`local`）**与 **Docker MinIO（`s3`）**之间双轨切换。
+
+| 运行模式 | 启动命令 | 读取配置 | 中间件（MySQL / Redis / MinIO） | 附件存放在哪里 | 返回的图片 URL / 查看方式 | 推荐场景 |
+|---|---|---|---|---|---|---|
+| **1. 本机开发 + 本地存储（默认）** | 宿主机执行 `pnpm start:dev` | `.env`（未设 `S3_*` 时默认 `local`） | 本机 MySQL（`3306`）+ 本机/单起 Redis（`6379`，留空降级 `memory`） | **本机目录** `shoppingstore-api-nest/uploads/<模块>/<YYYY-MM>/<uuid>.<ext>` | 相对路径 `/uploads/...`；直接在本地 `uploads/` 目录查看 | 日常写代码、热重载、断点调试、跑单测/E2E |
+| **2. 本机开发 + Docker 中间件（含 MinIO）** | Docker 仅保留依赖容器（停掉 `api-1`），宿主机执行 `pnpm start:dev` | `.env` 显式配置 `STORAGE_DRIVER="s3"` 及 `S3_*`（见下方示例） | Docker `mysql-1`（`3307`）/ `redis-1`（`6380`）/ `minio-1`（`9000`）按需接入 | **Docker MinIO 数据卷**（`minio_data`），本机 `uploads/` 不生成文件 | 完整 URL `http://127.0.0.1:9000/shoppingstore/...`；浏览器访问 `http://127.0.0.1:9001` 查看 | 日常改代码热重载，同时本地联调 MinIO 对象存储 |
+| **3. Docker Compose 全栈运行** | `pnpm docker:up` | 自动生成的 `.env.docker` + `docker-compose.yml`（固定 `STORAGE_DRIVER="s3"`） | 全部在 Docker Compose 网络内（对外仅绑 `127.0.0.1`） | **Docker MinIO 数据卷**（`minio_data`），`docker:down` 保留数据，加 `-v` 才清空 | 完整 URL `http://127.0.0.1:9000/shoppingstore/...`；浏览器访问 `http://127.0.0.1:9001` 查看 | 全栈验收、Swagger 接口演示、零配置开箱运行 |
+
+本机 `pnpm start:dev` 接入 Docker MinIO 的 `.env` 配置示例（密码取自 `.env.docker` 中的 `DOCKER_MINIO_ROOT_PASSWORD`）：
+
+```env
+STORAGE_DRIVER="s3"
+S3_ENDPOINT="http://127.0.0.1:9000"
+S3_PUBLIC_ENDPOINT="http://127.0.0.1:9000"
+S3_BUCKET="shoppingstore"
+S3_REGION="us-east-1"
+S3_ACCESS_KEY="minioadmin"
+S3_SECRET_KEY="<填入 .env.docker 中的 DOCKER_MINIO_ROOT_PASSWORD>"
+S3_FORCE_PATH_STYLE="true"
+```
+
+**环境切换与常见问题说明：**
+
+- **为什么开发调试推荐本机 `pnpm start:dev`**：当前 `Dockerfile` 将构建后的 `dist/` 打进镜像，Compose 未挂载 `src/` 做容器内热重载；改代码若走 Docker 需重新 build 重启，而本机 `pnpm start:dev` 保存即生效，也方便 IDE 断点调试和跑测试。
+- **避免 `3002` 端口冲突**：本机 `pnpm start:dev` 与 Docker 的 `api-1` 默认均使用 `3002` 端口，切换运行模式时先停掉另一端，或在 `.env.docker` 中修改 `DOCKER_API_PORT`。
+- **为何会出现两个 Redis 容器**：按下方单独 `docker run` 启动的 `shoppingstore-redis`（映射 `6379`）用于配合本机 `.env`；`pnpm docker:up` 编排内的 `redis-1`（映射 `6380`）供 Docker 组内 `api-1` 使用，二者端口隔离互不干扰。只用 Docker 全栈时可停掉旧 `shoppingstore-redis`；宿主机跑 `pnpm start:dev` / `pnpm test:redis` 时保留其一（或将 `.env` 的 `REDIS_URL` / `REDIS_TEST_URL` 端口改为 `6380` 复用 `redis-1`）。
+- **数据库与登录态相互独立**：Docker Compose 使用独立 MySQL 数据卷与随机 `JWT_SECRET`，与本机数据库数据、账号和旧 Token 不互通；切到 Docker 后需重新调用 `POST /auth/login` 获取 Token（内置演示账号见下文）。
+- **附件 URL 差异与前端联调**：`local` 模式返回相对路径 `/uploads/...`，`s3`（MinIO）模式返回完整地址 `http://127.0.0.1:9000/shoppingstore/...`。前端渲染图片时，若原逻辑直接拼接 `baseURL + img_url`，对接 `s3` 模式需对 `http://` / `https://` 开头的完整 URL 跳过 `baseURL` 拼接。
+
+### 宿主机本机启动
+
 需要 Node.js 22.12 以上（Prisma 7 的运行时要求）。如果 `node -v` 是 20，先切版本：
 
 ```bash
@@ -117,7 +150,7 @@ pnpm build             # 产物在 dist/
 - `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限，分类改名自动失效关联商品缓存）
 - `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，详情接入 Redis Cache-Aside 缓存、负缓存防穿透与 Singleflight 防击穿）
 - `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限，写操作自动失效详情缓存）
-- `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + 本地存储，预留 MinIO 切换接口）与软删
+- `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + `local` 本地磁盘 / `s3` MinIO 双轨存储）与软删
 - `GET /cart`、`POST /cart/items`、`PATCH /cart/items/:id`、`DELETE /cart/items/:id`：买家购物车列表汇总、加购合并、修改数量/勾选与移除
 - `POST /orders`、`POST /orders/from-cart`、`GET /orders`、`GET /orders/:orderNo`、`POST /orders/:orderNo/pay|cancel|confirm|return`：买家侧直接下单与购物车单事务结算（原子扣库存 + 服务端计价 + 对外 `order_no` + BullMQ 超时自动取消）、订单查询与状态机流转
 - `GET /admin/orders`、`GET /admin/orders/:orderNo`、`POST /admin/orders/:orderNo/ship|cancel`、`DELETE /admin/orders/:orderNo`：管理侧订单查询、发货、取消与终态软删（需对应 `orderInfo:*` 权限）
