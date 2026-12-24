@@ -160,6 +160,8 @@ pnpm build             # 产物在 dist/
 
 按模块推进，顺序：认证 → 商品 → 订单。
 
+> 本表反映旧 Express 后端的**整体迁移进度**。6 周计划（[docs/roadmap.md](docs/roadmap.md)）只覆盖核心链路：认证、商品、购物车、订单，以及缓存、队列、部署与 CI。表中标为「待迁移」的模块未纳入 6 周排期，属于后续工作，不影响 6 周迁移目标的完成。
+
 | 原模块 | 新模块 | 状态 |
 |---|---|---|
 | `userInfoRouter` / `forgetAdminPasswordRouter` | `auth` + `user` | `auth` 已完成（`user` CRUD 与找回密码待迁移） |
