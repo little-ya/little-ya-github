@@ -65,8 +65,8 @@
 - [x] Docker Compose：api + mysql + redis + minio 一键启动（含多阶段非 root `Dockerfile`、脱敏 Phase 1–6 全量建表 SQL + 最小演示种子数据、`minio-init` 自动建桶与健康检查编排，见 `docs/2026-12-24-week6-deploy-minio-ci.md`）
 - [x] **TODO(minio)**：新增 `S3StorageService` 对接 MinIO 对象存储，采用 `STORAGE_DRIVER=s3|local` 双轨驱动（Docker Compose 默认 `s3` 对接 MinIO，本地/离线单测保留 `local` 零依赖）
 - [x] GitHub Actions：lint + build + test + test:e2e（`.github/workflows/api-ci.yml`，支持路径过滤与同 PR 并发取消）
-- [ ] `autocannon` 压测，对比 Express 版本
-- [ ] 写复盘：NestJS 相比 Express 到底解决了什么
+- [x] `autocannon` 压测，对比 Express 版本（新增可复现脚本 `scripts/benchmark-compare.mjs` / `pnpm bench`，同机同库实测 4 场景 × `c=20/50`：商品详情 Redis 缓存达 13,107 RPS / Express 4.13x–4.73x，直查 DB 领先 51%–64%，高并发下 Express 全线吞吐倒退而 NestJS 连接池稳态运行，见 `docs/2026-12-24-week6-benchmark-and-retrospective.md`）
+- [x] 写复盘：NestJS 相比 Express 到底解决了什么（结合 6 周源码演进、压测数据、DI/管线红利与框架适用边界，见 `docs/2026-12-24-week6-benchmark-and-retrospective.md`）
 
 ## 已知技术债（来自旧库分析）
 
