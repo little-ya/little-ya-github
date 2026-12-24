@@ -1,7 +1,9 @@
 # 迁移与学习清单
 
-目标：6 周内把 `shoppingstore-api` 迁移到 NestJS，并补上原项目缺失的工程能力。
+目标：6 周内完成 `shoppingstore-api` 核心链路（认证、商品、购物车、订单）向 NestJS 的迁移，并补上原项目缺失的工程能力。
 每天 2 小时，每周一个可验证的产出。
+
+> 范围说明：`post` / `comment` / `address` / `user` CRUD 与 `rbac` 管理 CRUD 不在 6 周排期内，整体迁移状态见 [README 的「迁移范围」表](../README.md#迁移范围)。
 
 ## 环境前置（已完成）
 
@@ -39,7 +41,7 @@
 - [x] 商品 CRUD（Module / Controller / Service / Repository 分层）
 - [x] 分页 + 模糊搜索（对应原 `paramsInit` 的能力，新增 `normalizeQuery`）
 - [x] 商品分类树（Phase 4 扩表 `parent_id` + `sort`，`buildClassificationTree` 对应原 `buildTreeData`）
-- [x] 图片上传（Multer 魔数校验 + 抽象 `StorageService` 接口 + 本地磁盘实现；**TODO：后续切换至 MinIO 对象存储**）
+- [x] 图片上传（Multer 魔数校验 + 抽象 `StorageService` 接口 + 本地磁盘实现；第 6 周已接入 MinIO 对象存储并保留本地磁盘双轨）
 - [x] 用 Interceptor 统一响应格式（`TransformResponseInterceptor`，替代原 `ResultJson`）
 - [x] 补 `product`、`common`、`storage` 模块的单元测试与离线 E2E 测试
 

@@ -10,9 +10,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 |---|---|---|---|
 | `shoppingstore-pc` | 电商管理后台 | Vue 3 + Element Plus + Vuex + Vite（纯 JS） | 已完成，作为联调方 |
 | `shoppingstore-app` | 电商移动端 H5 | Vue 3 + Vant + Pinia + Vite（纯 JS） | 已完成，作为联调方 |
-| `shoppingstore-api-nest` | 电商后端 | NestJS 12 + TypeScript + Vitest | 骨架阶段，按模块迁移中 |
+| `shoppingstore-api-nest` | 电商后端 | NestJS 12 + TypeScript + Vitest | 已完成 6 周核心迁移（认证/商品/购物车/订单 + 缓存/队列/部署/CI）；`post` / `comment` / `address` / `user` CRUD / `rbac` 管理 CRUD 待迁移 |
 
-两个前端当前仍指向旧 Express 后端：`VITE_API_URL=http://127.0.0.1:9977`。新 Nest 后端默认 3000 端口。旧后端不在本仓库，位于本机 `~/Desktop/studyRecord/shopping/shoppingstore-api`，用于对照。
+两个前端当前仍指向旧 Express 后端：`VITE_API_URL=http://127.0.0.1:9977`。新 Nest 后端默认端口由 `.env` 的 `PORT` 决定（`.env.example` 为 3002，未配置时为 3000）。旧后端不在本仓库，位于本机 `~/Desktop/studyRecord/shopping/shoppingstore-api`，用于对照。
 
 不要在根目录新增跨项目共享的工具链、依赖或配置；确有共用需求时先与用户确认。一个项目的改动不应连带修改其他项目或根级文件。
 
@@ -33,17 +33,21 @@ pnpm preview
 
 ### shoppingstore-api-nest
 
-需要 Node.js >= 22.11（ESM 项目）。
+需要 Node.js >= 22.12（ESM 项目，Prisma 7 运行时要求）。
 
 ```bash
 pnpm install
-pnpm start:dev        # http://localhost:3000
+pnpm start:dev        # http://localhost:3002（.env 的 PORT；未设置时 3000）
 pnpm build            # 产物在 dist/
 pnpm lint             # oxlint --type-aware src/ test/
 pnpm format           # prettier
-pnpm test             # 单元测试（vitest run）
-pnpm test:e2e         # e2e 测试
+pnpm test             # 单元测试（离线）
+pnpm test:e2e         # E2E（离线）
+pnpm test:concurrency # 真实 MySQL 并发集成测试
+pnpm test:redis       # 真实 Redis/BullMQ 集成测试
 pnpm test:cov         # 覆盖率
+pnpm docker:up        # Docker Compose 一键启动 api + mysql + redis + minio
+pnpm bench            # autocannon 对比压测
 ```
 
 跑单个测试文件（Vitest 直接接收路径过滤）：
@@ -53,17 +57,18 @@ pnpm test src/app.controller.spec.ts
 pnpm test:e2e test/app.e2e-spec.ts
 ```
 
-Vitest 有两份独立配置：`vitest.config.ts` 收集 `**/*.spec.ts`，`vitest.config.e2e.ts` 收集 `**/*.e2e-spec.ts`。两者都开启了 `globals`，并按 `tsconfig.json` 解析路径别名。
+Vitest 有四份独立配置：`vitest.config.ts` 收集 `**/*.spec.ts`，`vitest.config.e2e.ts` 收集 `**/*.e2e-spec.ts`，`vitest.config.concurrency.ts` 跑真实 MySQL 并发测试，`vitest.config.redis.ts` 跑真实 Redis/BullMQ 集成测试。都开启了 `globals`，并按 `tsconfig.json` 解析路径别名。
 
 ## 架构要点
 
 ### shoppingstore-api-nest
 
 - **ESM + NodeNext**：`package.json` 有 `"type": "module"`，`moduleResolution` 为 `nodenext`。TS 源码里的相对导入必须写 `.js` 后缀（如 `./app.module.js`），否则运行时解析失败。
-- 当前只有占位的 `AppController` / `AppService`。迁移顺序和模块划分见后端 README 的迁移表：认证 → 商品 → 订单，旧模块到新模块的对应关系也在那里。
-- 目标架构（多数依赖尚未安装，只在 `docs/roadmap.md` 中规划）：每模块 Module / Controller / Service 分层，Prisma 访问 MySQL，`class-validator` DTO，JWT + RBAC Guard，Interceptor 统一响应格式。
-- `docs/database-schema.md` 是从旧库 dump 反解出的 18 张表结构、索引和 ER 图，是数据模型的权威来源；`docs/roadmap.md` 记录迁移步骤、验收标准和技术债清单。
-- `main.ts` 已启用全局 CORS 和优雅关闭；启动日志直接写在 `main.ts`。
+- 已完成模块：`auth`（登录/注册/me、JWT + RBAC Guard）、`product`（商品、分类树、图片上传）、`cart`、`order`（6 状态机、防超卖、超时取消）；横切模块 `cache`（Redis/Memory）、`queue`（BullMQ/Memory）、`storage`（`local` / S3 MinIO 双轨）、`common`（统一响应、异常过滤、pino 日志）。
+- 未迁移模块：`post`、`comment`、`address`、`user` CRUD、`rbac` 管理 CRUD。它们不在 6 周计划范围内，完整对应关系见后端 README 的「迁移范围」表。
+- 架构约定：核心业务模块（`product` / `cart` / `order`）采用 Controller / Service / Repository 分层，`auth` 为 Controller / Service；Prisma 访问 MySQL，`class-validator` DTO，JWT + RBAC Guard，`TransformResponseInterceptor` 统一响应。6 周迁移步骤与验收标准见 `docs/roadmap.md`。
+- `docs/database-schema.md` 是从旧库 dump 反解出的 18 张表结构、索引和 ER 图，是数据模型的权威来源。
+- `main.ts` 负责启动（pino 日志、优雅关闭）；`app-setup.ts` 配置全局 `ValidationPipe`、CORS、Swagger `/docs` 与静态上传目录。
 
 ### 前端共同约定
 

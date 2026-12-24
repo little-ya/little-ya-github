@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `shoppingstore-pc` | 电商管理后台 | Vue3 + Element Plus + Vite | 已完成 |
 | `shoppingstore-app` | 电商移动端 H5 | Vue3 + Vant + Vite | 已完成 |
-| `shoppingstore-api-nest` | 电商后端（重写中） | NestJS + TypeScript + Prisma | 进行中 |
+| `shoppingstore-api-nest` | 电商后端 | NestJS + TypeScript + Prisma | 已完成 6 周核心迁移（认证/商品/购物车/订单 + 缓存/队列/部署/CI）；`post` / `comment` / `address` / `user` CRUD / `rbac` 管理 CRUD 待迁移 |
 
 旧的 Express 后端不在本仓库，保留在本机 `~/Desktop/studyRecord/shopping/shoppingstore-api`，
 用于和新版本对照。
