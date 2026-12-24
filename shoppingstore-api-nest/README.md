@@ -17,11 +17,13 @@
 | 运行时 | Node.js >= 22（ESM） | Node 14/16 |
 | ORM | Prisma 7（已接入） | 手写 SQL + mysql2 |
 | 数据库 | MySQL 8+ | MySQL 5.7 |
+| 缓存与队列 | Redis (`ioredis`) + BullMQ（已接入，支持无 Redis 内存降级） | 无 |
+| 日志与异常 | `pino` 结构化日志 + 全局异常过滤器 + `x-request-id`（已接入） | `console.log` + 一律 500 |
 | 鉴权 | `@nestjs/passport` + JWT + RBAC Guard（已接入） | 手写 jwt + permissionCheck |
 | 校验 | `class-validator` + DTO（已接入） | 无 |
-| 文档 | `@nestjs/swagger`（已接入，`/docs`） | 无 |
-| 测试 | Vitest + Supertest | 无 |
-| 部署 | Docker Compose（计划） | 无 |
+| 文档 | `@nestjs/swagger`（已全覆盖，`/docs` + OpenAPI 自动化守卫） | 无 |
+| 测试 | Vitest + Supertest（离线单测/E2E + 真实 MySQL 并发 + 真实 Redis/BullMQ 集成） | 无 |
+| 部署 | Docker Compose（计划，第 6 周） | 无 |
 
 ## 运行
 
@@ -40,11 +42,30 @@ cp -n .env.example .env
 
 从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4、Phase 5、Phase 6，让库结构与本项目的 Prisma 模型一致。
 
+### 本地通过 Docker 运行 Redis（用于缓存与 BullMQ 队列）
+
+推荐使用 Docker 运行 `redis:7-alpine`（仅绑定本机回环地址 `127.0.0.1`，且与第 6 周 Docker Compose 保持一致）：
+
+```bash
+# 首次创建并启动容器
+docker run -d --name shoppingstore-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+
+# 验证 Redis 已就绪（应返回 PONG）
+docker exec shoppingstore-redis redis-cli ping
+
+# 日常停止 / 再次启动
+docker stop shoppingstore-redis
+docker start shoppingstore-redis
+```
+
+在 `.env` 中配置 `REDIS_URL="redis://127.0.0.1:6379/0"`（应用使用 DB 0）与 `REDIS_TEST_URL="redis://127.0.0.1:6379/15"`（集成测试隔离使用 DB 15）。若本机暂不启 Redis，留空 `REDIS_URL` 即可降级为内存驱动（memory），确保离线单测与 E2E 零外部依赖；注意 memory 队列仅记录待取消任务、不会自动执行超时取消，真实环境的超时自动取消需启用 Redis + BullMQ（或调用 `reconcileExpiredOrders` 补偿）。
+
 ```bash
 pnpm start:dev         # http://localhost:3002（3000/3001 被本机其他项目占用）
-pnpm test              # 单元测试（离线，无需 MySQL）
-pnpm test:e2e          # HTTP 和配置检查（离线，无需启动 MySQL 或填写 .env）
+pnpm test              # 单元测试（离线，无需 MySQL / Redis）
+pnpm test:e2e          # HTTP、购物全链路与 Swagger 守卫 E2E（离线，无需 MySQL / Redis / .env）
 pnpm test:concurrency  # 真实 MySQL InnoDB 并发集成测试（需在 .env 配置独立测试库 CONCURRENCY_TEST_DATABASE_URL）
+pnpm test:redis        # 真实 Redis 缓存失效 + BullMQ 延时取消集成测试（需启动 Docker Redis 并配置 REDIS_TEST_URL）
 pnpm build             # 产物在 dist/
 ```
 
@@ -53,20 +74,21 @@ pnpm build             # 产物在 dist/
 库结构变更后，运行 `pnpm prisma:pull` 将模型同步到 `prisma/schema.prisma`。`pnpm prisma:generate` 重新生成 Client，`pnpm prisma:studio` 可查看数据库内容。
 `src/generated/prisma/` 是生成产物，不提交。
 
-当前已开放接口与文档（标准 JSON 成功响应统一由全局 Interceptor 包裹为 `{ code: 0, data, message: 'ok' }`）：
+当前已开放接口与文档（标准 JSON 成功响应统一由全局 Interceptor 包裹为 `{ code: 0, data, message: 'ok' }`；异常响应统一由全局异常过滤器返回极简对称结构 `{ code: <HTTP状态码>, data: null, message }`，全链路附带 `x-request-id` 响应头）：
 
 - `GET /`：健康检查占位接口（`@Public()`）
 - `POST /auth/register`：用户注册（`bcryptjs` 哈希）
 - `POST /auth/login`：账号密码登录（支持历史加盐 MD5 自动升级为 bcrypt，返回 JWT 与权限树）
 - `GET /auth/me`：获取当前登录用户信息、角色与权限树（需 `Authorization: Bearer <token>`）
 - `GET /classifications/tree`、`GET /classifications`、`GET /classifications/:id`：商品分类树、分页检索与详情（`@Public()`）
-- `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限）
-- `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，支持关键词、分类子树、价格区间与排序）
-- `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限）
+- `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限，分类改名自动失效关联商品缓存）
+- `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，详情接入 Redis Cache-Aside 缓存、负缓存防穿透与 Singleflight 防击穿）
+- `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限，写操作自动失效详情缓存）
 - `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + 本地存储，预留 MinIO 切换接口）与软删
-- `POST /orders`、`GET /orders`、`GET /orders/:orderNo`、`POST /orders/:orderNo/pay|cancel|confirm|return`：买家侧下单（原子扣库存 + 服务端计价 + 对外 `order_no`）、订单查询与状态机流转
+- `GET /cart`、`POST /cart/items`、`PATCH /cart/items/:id`、`DELETE /cart/items/:id`：买家购物车列表汇总、加购合并、修改数量/勾选与移除
+- `POST /orders`、`POST /orders/from-cart`、`GET /orders`、`GET /orders/:orderNo`、`POST /orders/:orderNo/pay|cancel|confirm|return`：买家侧直接下单与购物车单事务结算（原子扣库存 + 服务端计价 + 对外 `order_no` + BullMQ 超时自动取消）、订单查询与状态机流转
 - `GET /admin/orders`、`GET /admin/orders/:orderNo`、`POST /admin/orders/:orderNo/ship|cancel`、`DELETE /admin/orders/:orderNo`：管理侧订单查询、发货、取消与终态软删（需对应 `orderInfo:*` 权限）
-- `GET /docs`：Swagger 接口文档（非生产环境启用）
+- `GET /docs` / `GET /docs-json`：Swagger 接口文档（非生产环境启用，全接口覆盖）
 
 ## 迁移范围
 
@@ -78,7 +100,7 @@ pnpm build             # 产物在 dist/
 | `productInfoRouter` / `productClassficationRouter` / `photoInfoRouter` | `product` | 已完成（CRUD、分类树、搜索分页、图片上传与统一响应拦截器） |
 | `categoryInfoRouter` / `postInfoRouter` / `postImgInfoRouter` | `post` | 待迁移 |
 | `commentInfoRouter` | `comment` | 待迁移 |
-| `shoppingCarRouter` | `cart` | 待迁移 |
+| `shoppingCarRouter` | `cart` | 已完成（加购合并、列表汇总、修改数量/勾选、软删及 `POST /orders/from-cart` 结算闭环） |
 | `orderInfoRouter` / `orderDetailInfoService` | `order` | 已完成（库存扣减防超卖、事务下单、`order_no`、6 状态机与并发集成测试） |
 | `userAddressRouter` | `address` | 待迁移 |
 | `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 鉴权 Guard 与权限树已就绪（管理 CRUD 待迁移） |
@@ -92,11 +114,14 @@ src/
 ├── app.module.ts     # 根模块（含全局 TransformResponseInterceptor）
 ├── app.controller.ts # 占位控制器
 ├── app.service.ts    # 占位服务
-├── common/           # 统一响应拦截器、查询归一化、分页 DTO 与正整数管道
+├── common/           # 统一响应拦截器、全局异常过滤器、pino 结构化日志与请求追踪、查询归一化与分页 DTO
+├── cache/            # Redis / Memory / Noop 缓存抽象与商品详情 Cache-Aside 门面
+├── queue/            # BullMQ / Memory / Noop 延时队列抽象与订单超时调度器
 ├── storage/          # 存储接口抽象与本地磁盘实现（预留 MinIO 切换）
 ├── auth/             # 认证模块、JWT 策略与 RBAC Guard
 ├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
-├── order/            # 订单模块、6 状态机、防超卖扣减与管理侧 RBAC 接口
+├── cart/             # 买家购物车模块（Controller/Service/Repository）
+├── order/            # 订单模块、6 状态机、防超卖扣减、购物车结算、BullMQ 超时取消 Worker 与管理侧 RBAC 接口
 ├── prisma/           # PrismaModule / PrismaService
 └── generated/        # Prisma Client 生成产物（不提交）
 
@@ -105,11 +130,12 @@ prisma/
 └── sql/              # Phase 1–6 迁移与校验脚本
 
 prisma7.config.ts     # Prisma 7 配置（读取 DATABASE_URL）
-test/                 # 离线 e2e 测试与真实 MySQL 并发集成测试
+test/                 # 离线 e2e（含购物全链路与 Swagger 守卫）、MySQL 并发与 Redis/BullMQ 集成测试
 docs/
 ├── 2026-12-11-auth-design.md    # 认证与 RBAC 鉴权底座设计
 ├── 2026-12-14-product-design.md # 商品模块、分类树、图片上传与统一响应设计
 ├── 2026-12-21-order-design.md   # 订单模块、库存防超卖与状态机设计
+├── 2026-12-24-week5-design.md   # 第 5 周缓存、BullMQ 队列、购物车闭环、日志异常与 Swagger 设计
 ├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
 ├── database-recovery.md         # 数据库恢复步骤
 ├── db-design/                   # 数据库演进与前端联调待办

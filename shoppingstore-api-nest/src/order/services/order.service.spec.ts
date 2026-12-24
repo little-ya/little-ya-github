@@ -3,6 +3,8 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import type { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
+import { InMemoryOrderTimeoutScheduler } from '../../queue/in-memory-order-timeout.scheduler.js';
 import { OrderStatus } from '../domain/order-status.enum.js';
 import type {
   OrderRecord,
@@ -65,9 +67,16 @@ describe('OrderService', () => {
     findPage: ReturnType<typeof vi.fn>;
     findActiveByOrderNo: ReturnType<typeof vi.fn>;
     createOrder: ReturnType<typeof vi.fn>;
+    createOrderFromCart: ReturnType<typeof vi.fn>;
     transitionOrder: ReturnType<typeof vi.fn>;
     softDeleteTerminalOrder: ReturnType<typeof vi.fn>;
+    cancelPendingOrderIfExpired: ReturnType<typeof vi.fn>;
+    findExpiredPendingOrders: ReturnType<typeof vi.fn>;
   };
+  let productDetailCache: {
+    invalidateMany: ReturnType<typeof vi.fn>;
+  };
+  let scheduler: InMemoryOrderTimeoutScheduler;
   let service: OrderService;
 
   beforeEach(() => {
@@ -75,10 +84,43 @@ describe('OrderService', () => {
       findPage: vi.fn(),
       findActiveByOrderNo: vi.fn(),
       createOrder: vi.fn(),
+      createOrderFromCart: vi.fn(),
       transitionOrder: vi.fn(),
       softDeleteTerminalOrder: vi.fn(),
+      cancelPendingOrderIfExpired: vi.fn(),
+      findExpiredPendingOrders: vi.fn(),
     };
-    service = new OrderService(repo as unknown as OrderRepository);
+    productDetailCache = {
+      invalidateMany: vi.fn().mockResolvedValue(undefined),
+    };
+    scheduler = new InMemoryOrderTimeoutScheduler(1_800_000);
+    service = new OrderService(
+      repo as unknown as OrderRepository,
+      productDetailCache as unknown as ProductDetailCacheService,
+      scheduler,
+      {
+        driver: 'memory',
+        bullmqPrefix: 'test',
+        orderCancelTimeoutMs: 1_800_000,
+      },
+    );
+  });
+
+  it('waits for the persisted expiry even when MySQL rounds creation time up', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_750);
+    try {
+      const persisted = makeOrderRecord({
+        create_at: new Date(1_800_000_001_000),
+      });
+      repo.createOrder.mockResolvedValueOnce(persisted);
+      await service.create(
+        { address_id: 3, items: [{ product_id: 1, product_count: 3 }] },
+        2,
+      );
+      expect(scheduler.getPending(persisted.order_no)?.delayMs).toBe(1_800_250);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('rejects duplicate product_id in create items before touching repository', async () => {
@@ -215,5 +257,105 @@ describe('OrderService', () => {
     repo.findActiveByOrderNo.mockResolvedValueOnce(mismatchedOrder);
     const adminDetail = await service.findAdminByOrderNo('SO_MISMATCH');
     expect(adminDetail.address?.receiver_name).toBe('其他用户隐私姓名');
+  });
+
+  it('invalidates product cache and schedules/removes timeout cancel jobs across order lifecycle', async () => {
+    const order = makeOrderRecord();
+    repo.createOrder.mockResolvedValueOnce(order);
+
+    await service.create(
+      { address_id: 3, items: [{ product_id: 1, product_count: 3 }] },
+      2,
+    );
+
+    expect(productDetailCache.invalidateMany).toHaveBeenCalledWith([1]);
+    expect(scheduler.hasPending(order.order_no)).toBe(true);
+
+    repo.transitionOrder.mockResolvedValueOnce(
+      makeOrderRecord({ order_status: '1', order_status_code: 1 }),
+    );
+    await service.pay(2, order.order_no);
+    expect(scheduler.hasPending(order.order_no)).toBe(false);
+
+    repo.cancelPendingOrderIfExpired.mockResolvedValueOnce({
+      cancelled: true,
+      restoredProductIds: [1, 2],
+    });
+    const expiredResult = await service.cancelExpiredOrder(order.order_no);
+    expect(expiredResult).toEqual({
+      cancelled: true,
+      restoredProductIds: [1, 2],
+    });
+    expect(repo.cancelPendingOrderIfExpired).toHaveBeenCalledWith(
+      order.order_no,
+      expect.any(Date),
+    );
+    expect(productDetailCache.invalidateMany).toHaveBeenLastCalledWith([1, 2]);
+  });
+
+  it('does not roll back order creation when timeout queue scheduling fails and supports reconcileExpiredOrders', async () => {
+    const failingScheduler = {
+      scheduleCancel: vi.fn().mockRejectedValue(new Error('redis down')),
+      cancelScheduled: vi.fn().mockResolvedValue(undefined),
+    };
+    const resilientService = new OrderService(
+      repo as unknown as OrderRepository,
+      productDetailCache as unknown as ProductDetailCacheService,
+      failingScheduler,
+      {
+        driver: 'memory',
+        bullmqPrefix: 'test',
+        orderCancelTimeoutMs: 60_000,
+      },
+    );
+
+    repo.createOrder.mockResolvedValueOnce(makeOrderRecord());
+    const created = await resilientService.create(
+      { address_id: 3, items: [{ product_id: 1, product_count: 1 }] },
+      2,
+    );
+    expect(created.order_no).toBe('SO7f3c9d1b8a2e4f109c3b6d8e1a2f4b5c');
+
+    repo.findExpiredPendingOrders
+      .mockResolvedValueOnce([
+        { id: 1, order_no: 'SO1' },
+        { id: 2, order_no: 'SO_POISON' },
+      ])
+      .mockResolvedValueOnce([{ id: 3, order_no: 'SO3' }]);
+    repo.cancelPendingOrderIfExpired
+      .mockResolvedValueOnce({ cancelled: true, restoredProductIds: [1] })
+      .mockRejectedValueOnce(new Error('corrupt row'))
+      .mockResolvedValueOnce({ cancelled: true, restoredProductIds: [2] });
+
+    const summary = await resilientService.reconcileExpiredOrders(
+      new Date('2026-12-24T01:00:00Z'),
+      2,
+    );
+    expect(summary).toEqual({ scanned: 3, cancelled: 2, failed: 1 });
+    expect(repo.findExpiredPendingOrders).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      2,
+      2,
+    );
+  });
+
+  it('validates duplicate cart_item_ids and delegates createFromCart with cache invalidation & timeout scheduling', async () => {
+    await expect(
+      service.createFromCart({ address_id: 3, cart_item_ids: [10, 10] }, 2),
+    ).rejects.toThrow(BadRequestException);
+    expect(repo.createOrderFromCart).not.toHaveBeenCalled();
+
+    const order = makeOrderRecord();
+    repo.createOrderFromCart.mockResolvedValueOnce(order);
+
+    const created = await service.createFromCart(
+      { address_id: 3, cart_item_ids: [10] },
+      2,
+    );
+
+    expect(created.order_no).toBe(order.order_no);
+    expect(productDetailCache.invalidateMany).toHaveBeenCalledWith([1]);
+    expect(scheduler.hasPending(order.order_no)).toBe(true);
   });
 });

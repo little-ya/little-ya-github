@@ -552,10 +552,16 @@ describe('Order & AdminOrder (e2e)', () => {
     await server.post('/orders').send({}).expect(401);
     await server.get('/admin/orders').expect(401);
 
-    await server
+    const admin403 = await server
       .get('/admin/orders')
       .set('Authorization', `Bearer ${buyerToken}`)
       .expect(403);
+    expect(admin403.headers['x-request-id']).toBeTruthy();
+    expect(admin403.body).toEqual({
+      code: 403,
+      data: null,
+      message: expect.any(String),
+    });
     await server
       .get('/admin/orders/SO000000000001')
       .set('Authorization', `Bearer ${buyerToken}`)

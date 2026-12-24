@@ -1,9 +1,12 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
 import {
   buildPaginatedResult,
   type PaginatedResult,
@@ -12,12 +15,19 @@ import {
   DEFAULT_PAGE,
   DEFAULT_PAGE_SIZE,
 } from '../../common/dto/pagination-query.dto.js';
-import { centsToYuanNumber, toCents } from '../domain/money.util.js';
+import {
+  ORDER_TIMEOUT_SCHEDULER,
+  QUEUE_CONFIG,
+  type OrderTimeoutScheduler,
+} from '../../queue/order-timeout.interface.js';
+import type { QueueConfig } from '../../queue/queue-config.js';
+import { centsToYuanNumber, toCents } from '../../common/utils/money.util.js';
 import { generateOrderNo } from '../domain/order-no.util.js';
 import {
   ORDER_STATUS_LABELS,
   parseOrderStatus,
 } from '../domain/order-status.enum.js';
+import type { CreateOrderFromCartDto } from '../dto/create-order-from-cart.dto.js';
 import type { CreateOrderDto } from '../dto/create-order.dto.js';
 import type {
   AdminOrderDetailDto,
@@ -117,27 +127,53 @@ function toAdminOrderDetailDto(record: OrderRecord): AdminOrderDetailDto {
 
 @Injectable()
 export class OrderService {
-  constructor(private readonly orderRepository: OrderRepository) {}
+  private readonly logger = new Logger(OrderService.name);
 
-  async create(dto: CreateOrderDto, userId: number): Promise<OrderDetailDto> {
-    const seenIds = new Set<number>();
-    for (const item of dto.items) {
-      if (seenIds.has(item.product_id)) {
-        throw new BadRequestException('订单商品明细不能包含重复商品');
-      }
-      seenIds.add(item.product_id);
+  constructor(
+    private readonly orderRepository: OrderRepository,
+    private readonly productDetailCache: ProductDetailCacheService,
+    @Inject(ORDER_TIMEOUT_SCHEDULER)
+    private readonly orderTimeoutScheduler: OrderTimeoutScheduler,
+    @Inject(QUEUE_CONFIG)
+    private readonly queueConfig: QueueConfig,
+  ) {}
+
+  private async invalidateOrderProducts(record: OrderRecord): Promise<void> {
+    await this.productDetailCache.invalidateMany(
+      record.order_detail_info.map((detail) => detail.product_id),
+    );
+  }
+
+  private async scheduleOrderTimeoutSafely(
+    orderNo: string,
+    createdAt: Date,
+  ): Promise<void> {
+    try {
+      // DATETIME(0) 可能向上舍入。延时任务不能早于数据库记录的到期时间。
+      const delay =
+        this.queueConfig.orderCancelTimeoutMs +
+        Math.max(0, createdAt.getTime() - Date.now());
+      await this.orderTimeoutScheduler.scheduleCancel(orderNo, delay);
+    } catch (error) {
+      this.logger.error(
+        `订单超时取消任务投递失败 (orderNo=${orderNo})，需通过 reconcileExpiredOrders 手动或后续定时补偿: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
+  }
 
+  private async createOrderWithRetry(
+    createOrderRecord: (orderNo: string) => Promise<OrderRecord>,
+  ): Promise<OrderDetailDto> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= MAX_ORDER_NO_RETRIES; attempt += 1) {
       const orderNo = generateOrderNo();
       try {
-        const created = await this.orderRepository.createOrder({
-          orderNo,
-          userId,
-          addressId: dto.address_id,
-          items: dto.items,
-        });
+        const created = await createOrderRecord(orderNo);
+        await this.invalidateOrderProducts(created);
+        await this.scheduleOrderTimeoutSafely(
+          created.order_no,
+          created.create_at,
+        );
         return toBuyerOrderDetailDto(created);
       } catch (error) {
         if (isOrderNoUniqueViolation(error) && attempt < MAX_ORDER_NO_RETRIES) {
@@ -148,6 +184,59 @@ export class OrderService {
       }
     }
     throw lastError;
+  }
+
+  private async cancelOrderTimeoutSafely(orderNo: string): Promise<void> {
+    try {
+      await this.orderTimeoutScheduler.cancelScheduled(orderNo);
+    } catch (error) {
+      this.logger.warn(
+        `撤回订单超时任务异常 (orderNo=${orderNo}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async create(dto: CreateOrderDto, userId: number): Promise<OrderDetailDto> {
+    const seenIds = new Set<number>();
+    for (const item of dto.items) {
+      if (seenIds.has(item.product_id)) {
+        throw new BadRequestException('订单商品明细不能包含重复商品');
+      }
+      seenIds.add(item.product_id);
+    }
+
+    return this.createOrderWithRetry((orderNo) =>
+      this.orderRepository.createOrder({
+        orderNo,
+        userId,
+        addressId: dto.address_id,
+        items: dto.items,
+      }),
+    );
+  }
+
+  async createFromCart(
+    dto: CreateOrderFromCartDto,
+    userId: number,
+  ): Promise<OrderDetailDto> {
+    if (dto.cart_item_ids) {
+      const seenIds = new Set<number>();
+      for (const id of dto.cart_item_ids) {
+        if (seenIds.has(id)) {
+          throw new BadRequestException('购物车结算项不能包含重复 ID');
+        }
+        seenIds.add(id);
+      }
+    }
+
+    return this.createOrderWithRetry((orderNo) =>
+      this.orderRepository.createOrderFromCart({
+        orderNo,
+        userId,
+        addressId: dto.address_id,
+        cartItemIds: dto.cart_item_ids,
+      }),
+    );
   }
 
   async findUserPage(
@@ -194,6 +283,7 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
+    await this.cancelOrderTimeoutSafely(orderNo);
     return toBuyerOrderDetailDto(updated);
   }
 
@@ -204,6 +294,10 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
+    if (updated.stock_deducted) {
+      await this.invalidateOrderProducts(updated);
+    }
+    await this.cancelOrderTimeoutSafely(orderNo);
     return toBuyerOrderDetailDto(updated);
   }
 
@@ -227,6 +321,9 @@ export class OrderService {
       actorUserId: userId,
       ownerUserId: userId,
     });
+    if (updated.stock_deducted) {
+      await this.invalidateOrderProducts(updated);
+    }
     return toBuyerOrderDetailDto(updated);
   }
 
@@ -281,7 +378,81 @@ export class OrderService {
       action: 'adminCancel',
       actorUserId: adminUserId,
     });
+    if (updated.stock_deducted) {
+      await this.invalidateOrderProducts(updated);
+    }
+    await this.cancelOrderTimeoutSafely(orderNo);
     return toAdminOrderDetailDto(updated);
+  }
+
+  async cancelExpiredOrder(orderNo: string): Promise<{
+    cancelled: boolean;
+    restoredProductIds: number[];
+  }> {
+    const cutoff = new Date(Date.now() - this.queueConfig.orderCancelTimeoutMs);
+    const result = await this.orderRepository.cancelPendingOrderIfExpired(
+      orderNo,
+      cutoff,
+    );
+    if (result.cancelled) {
+      if (result.restoredProductIds.length > 0) {
+        await this.productDetailCache.invalidateMany(result.restoredProductIds);
+      }
+      this.logger.log(
+        `订单超时未支付已自动取消 (orderNo=${orderNo}, restoredProducts=${result.restoredProductIds.length})`,
+      );
+    }
+    return result;
+  }
+
+  async reconcileExpiredOrders(
+    now: Date = new Date(),
+    batchSize = 100,
+  ): Promise<{ scanned: number; cancelled: number; failed: number }> {
+    const cutoff = new Date(
+      now.getTime() - this.queueConfig.orderCancelTimeoutMs,
+    );
+    let afterId = 0;
+    let scanned = 0;
+    let cancelled = 0;
+    let failed = 0;
+
+    while (true) {
+      const batch = await this.orderRepository.findExpiredPendingOrders(
+        cutoff,
+        batchSize,
+        afterId,
+      );
+      if (batch.length === 0) {
+        break;
+      }
+
+      for (const row of batch) {
+        scanned += 1;
+        afterId = row.id;
+        try {
+          const result = await this.cancelExpiredOrder(row.order_no);
+          if (result.cancelled) {
+            cancelled += 1;
+          }
+        } catch (error) {
+          failed += 1;
+          this.logger.error(
+            `补偿取消过期订单失败 (orderNo=${row.order_no}): ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+
+      if (batch.length < batchSize) {
+        break;
+      }
+    }
+
+    return {
+      scanned,
+      cancelled,
+      failed,
+    };
   }
 
   async removeByAdmin(

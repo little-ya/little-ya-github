@@ -2,7 +2,13 @@ import { ConflictException } from '@nestjs/common';
 import { ORDER_STATUS_LABELS, OrderStatus } from './order-status.enum.js';
 
 export type OrderAction =
-  'pay' | 'ship' | 'confirm' | 'cancel' | 'adminCancel' | 'return';
+  | 'pay'
+  | 'ship'
+  | 'confirm'
+  | 'cancel'
+  | 'adminCancel'
+  | 'timeoutCancel'
+  | 'return';
 
 export type OrderTimestampField =
   'pay_at' | 'ship_at' | 'return_at' | 'finish_at' | 'cancel_at';
@@ -19,6 +25,7 @@ const ACTION_LABELS: Record<OrderAction, string> = {
   confirm: '确认收货',
   cancel: '取消订单',
   adminCancel: '取消订单',
+  timeoutCancel: '超时自动取消',
   return: '申请退货',
 };
 
@@ -38,6 +45,11 @@ const ORDER_TRANSITIONS: Record<
       restoreStock: true,
     },
     adminCancel: {
+      nextStatus: OrderStatus.CANCELLED,
+      timestampField: 'cancel_at',
+      restoreStock: true,
+    },
+    timeoutCancel: {
       nextStatus: OrderStatus.CANCELLED,
       timestampField: 'cancel_at',
       restoreStock: true,

@@ -331,10 +331,16 @@ describe('Auth & RBAC (e2e)', () => {
       .expect(201);
     const userToken = userReg.body.data.accessToken as string;
 
-    await request(app.getHttpServer())
+    const perm403 = await request(app.getHttpServer())
       .get('/rbac-test/perm-protected')
       .set('Authorization', `Bearer ${userToken}`)
       .expect(403);
+    expect(perm403.headers['x-request-id']).toBeTruthy();
+    expect(perm403.body).toEqual({
+      code: 403,
+      data: null,
+      message: expect.any(String),
+    });
 
     await request(app.getHttpServer())
       .get('/rbac-test/role-protected')

@@ -7,6 +7,7 @@ import {
   Post,
 } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
@@ -15,6 +16,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { ApiErrorResponseDto } from '../common/dto/api-error-response.dto.js';
 import { AuthService } from './auth.service.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import { Public } from './decorators/public.decorator.js';
@@ -36,7 +38,14 @@ export class AuthController {
   @Post('register')
   @ApiOperation({ summary: '用户注册' })
   @ApiCreatedResponse({ type: RegisterResponseDto })
-  @ApiConflictResponse({ description: '账号已存在' })
+  @ApiBadRequestResponse({
+    description: '注册参数校验失败',
+    type: ApiErrorResponseDto,
+  })
+  @ApiConflictResponse({
+    description: '账号已存在',
+    type: ApiErrorResponseDto,
+  })
   register(@Body() dto: RegisterDto): Promise<RegisterResponseDto> {
     return this.authService.register(dto);
   }
@@ -48,7 +57,14 @@ export class AuthController {
     summary: '账号密码登录（支持历史 MD5 密码自动升级为 bcrypt）',
   })
   @ApiOkResponse({ type: LoginResponseDto })
-  @ApiUnauthorizedResponse({ description: '账号或密码错误' })
+  @ApiBadRequestResponse({
+    description: '登录参数校验失败',
+    type: ApiErrorResponseDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: '账号或密码错误',
+    type: ApiErrorResponseDto,
+  })
   login(@Body() dto: LoginDto): Promise<LoginResponseDto> {
     return this.authService.login(dto);
   }
@@ -57,7 +73,10 @@ export class AuthController {
   @ApiBearerAuth()
   @ApiOperation({ summary: '获取当前登录用户信息、角色与权限树' })
   @ApiOkResponse({ type: ProfileResponseDto })
-  @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
+  @ApiUnauthorizedResponse({
+    description: '未登录或令牌失效',
+    type: ApiErrorResponseDto,
+  })
   me(@CurrentUser() user: AuthenticatedUser): Promise<ProfileResponseDto> {
     return this.authService.getProfile(user.userId);
   }

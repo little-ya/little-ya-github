@@ -25,7 +25,8 @@
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "pnpm prisma:generate && vitest run --config ./vitest.config.e2e.ts",
-    "test:concurrency": "pnpm prisma:generate && vitest run --config ./vitest.config.concurrency.ts"
+    "test:concurrency": "pnpm prisma:generate && vitest run --config ./vitest.config.concurrency.ts",
+    "test:redis": "pnpm prisma:generate && vitest run --config ./vitest.config.redis.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
@@ -38,11 +39,14 @@
     "@prisma/adapter-mariadb": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",
+    "bullmq": "^6.9.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
+    "ioredis": "^6.2.0",
     "multer": "^2.5.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "pino": "^10.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
   },
@@ -59,6 +63,7 @@
     "dotenv": "^18.0.10",
     "oxlint": "^1.58.0",
     "oxlint-tsgolint": "^7.0.2001",
+    "pino-pretty": "^13.2.0",
     "prettier": "^3.4.2",
     "prisma": "7.10.1",
     "source-map-support": "^0.5.21",
