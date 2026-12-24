@@ -98,6 +98,7 @@ pnpm test              # 单元测试（离线，无需 MySQL / Redis）
 pnpm test:e2e          # HTTP、购物全链路与 Swagger 守卫 E2E（离线，无需 MySQL / Redis / .env）
 pnpm test:concurrency  # 真实 MySQL InnoDB 并发集成测试（需在 .env 配置独立测试库 CONCURRENCY_TEST_DATABASE_URL）
 pnpm test:redis        # 真实 Redis 缓存失效 + BullMQ 延时取消集成测试（需启动 Docker Redis 并配置 REDIS_TEST_URL）
+pnpm bench             # autocannon 压测脚本（对比 NestJS 与 Express 吞吐及延迟，传 --help 查看参数）
 pnpm build             # 产物在 dist/
 ```
 
@@ -169,6 +170,7 @@ docs/
 ├── 2026-12-21-order-design.md   # 订单模块、库存防超卖与状态机设计
 ├── 2026-12-24-week5-design.md   # 第 5 周缓存、BullMQ 队列、购物车闭环、日志异常与 Swagger 设计
 ├── 2026-12-24-week6-deploy-minio-ci.md # 第 6 周阶段一：MinIO 对象存储、Docker Compose 一键编排与 GitHub Actions CI 设计
+├── 2026-12-24-week6-benchmark-and-retrospective.md # 第 6 周阶段二：autocannon 对比压测报告与 6 周重构复盘
 ├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
 ├── database-recovery.md         # 数据库恢复步骤
 ├── db-design/                   # 数据库演进与前端联调待办
