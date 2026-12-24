@@ -1,0 +1,66 @@
+name: API CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+    paths:
+      - "shoppingstore-api-nest/**"
+      - ".github/workflows/api-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "shoppingstore-api-nest/**"
+      - ".github/workflows/api-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint, Build & Test (NestJS API)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: shoppingstore-api-nest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: shoppingstore-api-nest/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        run: pnpm prisma:generate
+
+      - name: Run linter
+        run: pnpm lint
+
+      - name: Build application
+        run: pnpm build
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Run offline E2E tests
+        run: pnpm test:e2e

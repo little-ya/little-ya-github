@@ -62,9 +62,9 @@
 
 ## 第 6 周：部署与复盘
 
-- [ ] Docker Compose：api + mysql + redis + minio 一键启动
-- [ ] **TODO(minio)**：新增 `S3StorageService` 对接 MinIO 对象存储，替换 `StorageModule` 中的 `LocalStorageService` 绑定
-- [ ] GitHub Actions：lint + test
+- [x] Docker Compose：api + mysql + redis + minio 一键启动（含多阶段非 root `Dockerfile`、脱敏 Phase 1–6 全量建表 SQL + 最小演示种子数据、`minio-init` 自动建桶与健康检查编排，见 `docs/2026-12-24-week6-deploy-minio-ci.md`）
+- [x] **TODO(minio)**：新增 `S3StorageService` 对接 MinIO 对象存储，采用 `STORAGE_DRIVER=s3|local` 双轨驱动（Docker Compose 默认 `s3` 对接 MinIO，本地/离线单测保留 `local` 零依赖）
+- [x] GitHub Actions：lint + build + test + test:e2e（`.github/workflows/api-ci.yml`，支持路径过滤与同 PR 并发取消）
 - [ ] `autocannon` 压测，对比 Express 版本
 - [ ] 写复盘：NestJS 相比 Express 到底解决了什么
 
@@ -82,12 +82,12 @@
 - [x] 连接池缺失（新项目：Prisma 驱动适配器）
 - [x] JWT 等密钥硬编码（新项目认证模块已改从 `.env` 读取并校验长度 ≥ 32）
 - [x] 密码 md5（新项目认证模块改用 bcrypt，兼容历史加盐 MD5 惰性升级；待全员升级后移除 `LEGACY_MD5_SALT` 兼容分支）
-- [ ] **TODO(minio)**：商品图片当前为本地磁盘存储（`LocalStorageService`），第 6 周引入 Docker Compose 时切换为 MinIO（S3 兼容对象存储）实现
+- [x] **TODO(minio)**：已新增 `S3StorageService` 并通过 `STORAGE_DRIVER=s3|local` 双轨接入 MinIO（Docker Compose 默认启用 `s3`，本地无 MinIO 与离线测试保留 `local`）
 - [ ] 商品详情缓存 Singleflight 失效标记仅单进程有效：多实例部署前需引入缓存版本号或延迟双删（见 `docs/2026-12-24-week5-design.md` §3.1）
 
 ## 验收标准
 
 - 三个前端页面（登录、商品列表、下单）能在新后端上跑通
 - `pnpm test` 全绿
-- `docker compose up` 一条命令起服务
+- 在 `shoppingstore-api-nest/` 目录执行 `pnpm docker:up`，一键启动 API、MySQL、Redis 和 MinIO。首次运行时自动生成 `.env.docker`，后续运行复用已有配置。
 - 压测数据优于 Express 版本

@@ -1,13 +1,22 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { LocalStorageService } from './local-storage.service.js';
-import { STORAGE_SERVICE } from './storage.interface.js';
+import { S3StorageService } from './s3-storage.service.js';
+import { readStorageConfig } from './storage-config.js';
+import { STORAGE_SERVICE, type StorageService } from './storage.interface.js';
 
 @Module({
   providers: [
-    // TODO(minio): 后续切换 MinIO 对象存储时，将 useClass 替换为 S3StorageService
     {
       provide: STORAGE_SERVICE,
-      useClass: LocalStorageService,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService): StorageService => {
+        const storageConfig = readStorageConfig(config);
+        if (storageConfig.driver === 's3') {
+          return new S3StorageService(config);
+        }
+        return new LocalStorageService(config);
+      },
     },
   ],
   exports: [STORAGE_SERVICE],

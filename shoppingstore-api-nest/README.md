@@ -22,8 +22,9 @@
 | 鉴权 | `@nestjs/passport` + JWT + RBAC Guard（已接入） | 手写 jwt + permissionCheck |
 | 校验 | `class-validator` + DTO（已接入） | 无 |
 | 文档 | `@nestjs/swagger`（已全覆盖，`/docs` + OpenAPI 自动化守卫） | 无 |
+| 对象存储 | MinIO / S3 兼容（`@aws-sdk/client-s3`，支持 `STORAGE_DRIVER=s3\|local` 双轨） | 本地磁盘 |
 | 测试 | Vitest + Supertest（离线单测/E2E + 真实 MySQL 并发 + 真实 Redis/BullMQ 集成） | 无 |
-| 部署 | Docker Compose（计划，第 6 周） | 无 |
+| 部署与 CI | Docker Compose（`api + mysql + redis + minio`）+ GitHub Actions CI（已接入） | 无 |
 
 ## 运行
 
@@ -41,6 +42,37 @@ cp -n .env.example .env
 启动前，确认已导入本机的 `shopping_store` 数据库并创建应用账号 `nest_app`。在 `.env` 中填写该账号的 `DATABASE_URL`（避免使用 root）、`JWT_SECRET`（至少 32 位随机字符）及可选的 `LEGACY_MD5_SALT`（用于兼容旧库加盐 MD5 密码登录惰性升级）。主机支持 `127.0.0.1`、`localhost`（连接到 `127.0.0.1`）和 `[::1]`。连接串只接受 `mysql://`，请勿附加查询参数或片段。密码中的特殊字符需要做 URL 百分号编码，例如 `#` 写成 `%23`。
 
 从旧备份恢复时，按[数据库恢复步骤](./docs/database-recovery.md)依次应用并校验 Phase 1、Phase 2、Phase 3、Phase 4、Phase 5、Phase 6，让库结构与本项目的 Prisma 模型一致。
+
+### Docker Compose 一键启动（api + mysql + redis + minio）
+
+项目内置脱敏基线建表脚本（[01-schema.sql](./docker/mysql/init/01-schema.sql)，含 18 张表、Phase 1–6 索引/约束与 37 个触发器）和最小演示种子数据（[02-seed.sql](./docker/mysql/init/02-seed.sql)），`docker-compose.yml` 不含硬编码密码/密钥，首次执行 `pnpm docker:up` 自动生成随机高熵本机私有配置 `.env.docker`（`0600` 权限，已加入 `.gitignore`）并一键拉起完整环境：
+
+```bash
+# 在 shoppingstore-api-nest/ 目录下执行：首次自动生成 .env.docker 并启动全栈
+pnpm docker:up
+
+# 仅生成 .env.docker（或手动参考 .env.docker.example 修改端口与密码）
+pnpm docker:init
+
+# 查看容器状态与 API 日志
+docker compose --env-file .env.docker ps
+docker compose --env-file .env.docker logs -f api
+
+# 停止服务（保留数据卷） / 停止并清空数据卷
+pnpm docker:down
+docker compose --env-file .env.docker down -v
+```
+
+- 默认端口（全部仅绑定 `127.0.0.1`，避开本机 3306 / 6379）：
+  - API：`http://127.0.0.1:3002`（Swagger：`http://127.0.0.1:3002/docs`）
+  - MySQL：`127.0.0.1:3307`（内置 `--ngram-token-size=2` 与 `--default-time-zone=+00:00` 统一 UTC，健康检查使用应用账号实查业务表）
+  - Redis：`127.0.0.1:6380`
+  - MinIO API / Console：`http://127.0.0.1:9000` / `http://127.0.0.1:9001`（自动创建 `shoppingstore` 桶并仅开放 `s3:GetObject`，禁止匿名列桶；登录密码见本机 `.env.docker` 中的 `DOCKER_MINIO_ROOT_PASSWORD`）
+- 预置本地演示账号：
+  - 管理员：`admin` / `Admin123456!`
+  - 买家：`buyer` / `Buyer123456!`
+- **安全边界**：`docker-compose.yml` 挂载演示种子账号（`02-seed.sql`）且固定运行在 `NODE_ENV=development`，**仅限本机开发与学习演示，严禁直接用于生产部署**；生产部署须使用独立编排与外部 Secret 注入，且不要挂载 `02-seed.sql`。
+- MinIO 镜像说明：因 MinIO 官方已下架 Docker Hub / Quay.io 免费社区镜像，Compose 默认锁定支持 `amd64`/`arm64` 双架构的社区镜像摘要（`pgsty/minio@sha256:...` / `pgsty/mc@sha256:...`），并支持通过 `DOCKER_MINIO_IMAGE` / `DOCKER_MC_IMAGE` 覆写。
 
 ### 本地通过 Docker 运行 Redis（用于缓存与 BullMQ 队列）
 
@@ -117,7 +149,7 @@ src/
 ├── common/           # 统一响应拦截器、全局异常过滤器、pino 结构化日志与请求追踪、查询归一化与分页 DTO
 ├── cache/            # Redis / Memory / Noop 缓存抽象与商品详情 Cache-Aside 门面
 ├── queue/            # BullMQ / Memory / Noop 延时队列抽象与订单超时调度器
-├── storage/          # 存储接口抽象与本地磁盘实现（预留 MinIO 切换）
+├── storage/          # 存储接口抽象、本地磁盘实现与 S3/MinIO 对象存储实现（STORAGE_DRIVER=s3|local）
 ├── auth/             # 认证模块、JWT 策略与 RBAC Guard
 ├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
 ├── cart/             # 买家购物车模块（Controller/Service/Repository）
@@ -136,6 +168,7 @@ docs/
 ├── 2026-12-14-product-design.md # 商品模块、分类树、图片上传与统一响应设计
 ├── 2026-12-21-order-design.md   # 订单模块、库存防超卖与状态机设计
 ├── 2026-12-24-week5-design.md   # 第 5 周缓存、BullMQ 队列、购物车闭环、日志异常与 Swagger 设计
+├── 2026-12-24-week6-deploy-minio-ci.md # 第 6 周阶段一：MinIO 对象存储、Docker Compose 一键编排与 GitHub Actions CI 设计
 ├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
 ├── database-recovery.md         # 数据库恢复步骤
 ├── db-design/                   # 数据库演进与前端联调待办

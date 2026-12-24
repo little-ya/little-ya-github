@@ -1,9 +1,15 @@
 // Prisma 7 不再自动加载 .env，需要显式引入 dotenv
 import 'dotenv/config';
 import { defineConfig } from 'prisma/config';
-import { parseLocalDatabaseUrl } from './src/prisma/database-url.js';
+import {
+  isRemoteDatabaseHostAllowed,
+  parseDatabaseUrl,
+} from './src/prisma/database-url.js';
 
 const databaseUrl = process.env['DATABASE_URL'];
+const allowRemoteHost = isRemoteDatabaseHostAllowed(
+  process.env['DATABASE_ALLOW_REMOTE_HOST'],
+);
 
 export default defineConfig({
   schema: 'prisma/schema.prisma',
@@ -14,6 +20,6 @@ export default defineConfig({
     url:
       databaseUrl === undefined
         ? undefined
-        : parseLocalDatabaseUrl(databaseUrl).href,
+        : parseDatabaseUrl(databaseUrl, { allowRemoteHost }).href,
   },
 });
