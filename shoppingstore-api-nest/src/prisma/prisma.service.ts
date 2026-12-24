@@ -2,13 +2,23 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '../generated/prisma/client.js';
-import { parseLocalDatabaseUrl } from './database-url.js';
+import {
+  isRemoteDatabaseHostAllowed,
+  parseDatabaseUrl,
+} from './database-url.js';
 
-function poolConfigFromUrl(databaseUrl: string) {
-  const url = parseLocalDatabaseUrl(databaseUrl);
+export function poolConfigFromUrl(
+  databaseUrl: string,
+  allowRemoteHost: boolean,
+) {
+  const url = parseDatabaseUrl(databaseUrl, { allowRemoteHost });
   const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
+  const host =
+    url.hostname.startsWith('[') && url.hostname.endsWith(']')
+      ? url.hostname.slice(1, -1)
+      : url.hostname;
   return {
-    host: url.hostname === '[::1]' ? '::1' : url.hostname,
+    host,
     port: url.port ? Number(url.port) : 3306,
     user: decodeURIComponent(url.username),
     password: decodeURIComponent(url.password),
@@ -22,7 +32,13 @@ function poolConfigFromUrl(databaseUrl: string) {
 export class PrismaService extends PrismaClient implements OnModuleDestroy {
   constructor(config: ConfigService) {
     // 连接不使用 root，账号信息来自 .env 中的 DATABASE_URL
-    const pool = poolConfigFromUrl(config.getOrThrow<string>('DATABASE_URL'));
+    const allowRemoteHost = isRemoteDatabaseHostAllowed(
+      config.get<string>('DATABASE_ALLOW_REMOTE_HOST'),
+    );
+    const pool = poolConfigFromUrl(
+      config.getOrThrow<string>('DATABASE_URL'),
+      allowRemoteHost,
+    );
     super({ adapter: new PrismaMariaDb(pool, { database: pool.database }) });
   }
 

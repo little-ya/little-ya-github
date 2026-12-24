@@ -3,7 +3,10 @@ import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { readStorageConfig, type StorageConfig } from './storage-config.js';
+import {
+  readStorageConfig,
+  type LocalStorageConfig,
+} from './storage-config.js';
 import type {
   StorageSaveInput,
   StorageService,
@@ -17,14 +20,13 @@ export const LOCAL_FILE_WRITER = Symbol('LOCAL_FILE_WRITER');
 export type LocalFileWriter = (filePath: string, data: Buffer) => Promise<void>;
 
 /**
- * 本地磁盘存储实现。
- * TODO(minio): 第 6 周引入 Docker Compose 时新增 S3StorageService 对接 MinIO，
- * 并在 StorageModule 中替换 STORAGE_SERVICE Provider 绑定，业务层无需改动。
+ * 本地磁盘存储实现（用于本地无 MinIO 开发及离线单测/E2E）。
+ * 生产与 Docker Compose 环境可通过 STORAGE_DRIVER=s3 切换至 S3StorageService，业务层无需改动。
  */
 @Injectable()
 export class LocalStorageService implements StorageService {
   private readonly logger = new Logger(LocalStorageService.name);
-  private readonly storageConfig: StorageConfig;
+  private readonly storageConfig: LocalStorageConfig;
   private readonly writeFileFn: LocalFileWriter;
 
   constructor(
@@ -33,7 +35,11 @@ export class LocalStorageService implements StorageService {
     @Inject(LOCAL_FILE_WRITER)
     writeFileFn?: LocalFileWriter,
   ) {
-    this.storageConfig = readStorageConfig(config);
+    const parsedConfig = readStorageConfig(config);
+    if (parsedConfig.driver !== 'local') {
+      throw new Error('LocalStorageService requires STORAGE_DRIVER=local');
+    }
+    this.storageConfig = parsedConfig;
     this.writeFileFn =
       writeFileFn ?? ((filePath, data) => writeFile(filePath, data));
   }

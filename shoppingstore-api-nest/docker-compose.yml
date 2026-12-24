@@ -1,0 +1,161 @@
+# ==============================================================================
+# 本机开发与演示专用 Docker Compose 编排（api + mysql + redis + minio）
+#
+# 安全与使用说明：
+#   1. 本文件不包含任何硬编码密码或密钥，所有凭据均通过必填变量从本地私有
+#      `.env.docker`（已被 .gitignore 忽略）注入；首次运行请执行 `pnpm docker:up`
+#      （自动生成随机高熵 `.env.docker` 并一键启动），或先执行 `pnpm docker:init`。
+#   2. 本编排挂载脱敏演示种子（docker/mysql/init/02-seed.sql）且固定运行在
+#      development 模式，所有宿主机端口仅绑定 127.0.0.1，仅限本机开发与演示，
+#      严禁直接用于生产部署。
+# ==============================================================================
+
+name: shoppingstore
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --ngram-token-size=2
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --default-time-zone=+00:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DOCKER_MYSQL_ROOT_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      MYSQL_DATABASE: ${DOCKER_MYSQL_DATABASE:-shopping_store}
+      MYSQL_USER: ${DOCKER_MYSQL_USER:-nest_app}
+      MYSQL_PASSWORD: ${DOCKER_MYSQL_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${DOCKER_MYSQL_PORT:-3307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 使用应用账号实际查询业务表，避免 mysqladmin ping 在认证失败或未初始化时误报 healthy
+      test:
+        [
+          "CMD-SHELL",
+          "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u\"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1 FROM product_info LIMIT 1' >/dev/null",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${DOCKER_REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    # MinIO 官方已停止在 Docker Hub / Quay.io 分发免费预构建镜像，默认锁定多架构（amd64/arm64）社区镜像摘要
+    image: ${DOCKER_MINIO_IMAGE:-pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372}
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${DOCKER_MINIO_ROOT_USER:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      MINIO_ROOT_PASSWORD: ${DOCKER_MINIO_ROOT_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+    ports:
+      - "127.0.0.1:${DOCKER_MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${DOCKER_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  minio-init:
+    image: ${DOCKER_MC_IMAGE:-pgsty/mc@sha256:6dbd022bd3c11bad8242646240b8fcd28f6facc1121b3616f6d0a49771f05080}
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${DOCKER_MINIO_ROOT_USER:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      MINIO_ROOT_PASSWORD: ${DOCKER_MINIO_ROOT_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      S3_BUCKET: ${DOCKER_S3_BUCKET:-shoppingstore}
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+        # 仅授予匿名对象读取（s3:GetObject），禁止匿名列桶（s3:ListBucket），与本地静态资源 index: false 策略一致
+        cat <<EOF > /tmp/public-get-object.json
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": { "AWS": ["*"] },
+              "Action": ["s3:GetObject"],
+              "Resource": ["arn:aws:s3:::$$S3_BUCKET/*"]
+            }
+          ]
+        }
+        EOF
+        mc anonymous set-json /tmp/public-get-object.json "local/$$S3_BUCKET"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      # 固定为 development，明确限定本编排仅用于本机开发与 Swagger 演示，避免误用于生产
+      NODE_ENV: "development"
+      PORT: "3002"
+      DATABASE_ALLOW_REMOTE_HOST: "true"
+      # 传递原始数据库分量，由容器入口脚本按 encodeURIComponent 安全构造 DATABASE_URL，避免特殊字符编码不一致
+      DB_HOST: "mysql"
+      DB_PORT: "3306"
+      DB_USER: ${DOCKER_MYSQL_USER:-nest_app}
+      DB_PASSWORD: ${DOCKER_MYSQL_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      DB_NAME: ${DOCKER_MYSQL_DATABASE:-shopping_store}
+      JWT_SECRET: ${DOCKER_JWT_SECRET:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      JWT_EXPIRES_IN: ${DOCKER_JWT_EXPIRES_IN:-24h}
+      REDIS_URL: "redis://redis:6379/0"
+      REDIS_KEY_PREFIX: ${DOCKER_REDIS_KEY_PREFIX:-shoppingstore:}
+      BULLMQ_PREFIX: ${DOCKER_BULLMQ_PREFIX:-shoppingstore}
+      ORDER_CANCEL_TIMEOUT_MS: ${DOCKER_ORDER_CANCEL_TIMEOUT_MS:-1800000}
+      STORAGE_DRIVER: "s3"
+      S3_ENDPOINT: "http://minio:9000"
+      S3_PUBLIC_ENDPOINT: "http://127.0.0.1:${DOCKER_MINIO_API_PORT:-9000}"
+      S3_BUCKET: ${DOCKER_S3_BUCKET:-shoppingstore}
+      S3_REGION: ${DOCKER_S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${DOCKER_MINIO_ROOT_USER:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      S3_SECRET_KEY: ${DOCKER_MINIO_ROOT_PASSWORD:?Run "pnpm docker:init" or pass --env-file .env.docker}
+      S3_FORCE_PATH_STYLE: "true"
+      LOG_LEVEL: ${DOCKER_LOG_LEVEL:-info}
+      LOG_PRETTY: "false"
+    ports:
+      - "127.0.0.1:${DOCKER_API_PORT:-3002}:3002"
+
+volumes:
+  mysql_data:
+  redis_data:
+  minio_data:

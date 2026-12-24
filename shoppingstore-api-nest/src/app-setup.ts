@@ -60,14 +60,18 @@ export function configureApp(app: NestExpressApplication): AppSetupResult {
   app.enableCors({ exposedHeaders: ['x-request-id'] });
 
   const storageConfig = readStorageConfig(app.get(ConfigService));
-  app.useStaticAssets(storageConfig.uploadDir, {
-    prefix: storageConfig.publicPrefix,
-    dotfiles: 'deny',
-    index: false,
-    setHeaders: (res: { setHeader: (name: string, value: string) => void }) => {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    },
-  });
+  if (storageConfig.driver === 'local') {
+    app.useStaticAssets(storageConfig.uploadDir, {
+      prefix: storageConfig.publicPrefix,
+      dotfiles: 'deny',
+      index: false,
+      setHeaders: (res: {
+        setHeader: (name: string, value: string) => void;
+      }) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    });
+  }
 
   const swaggerEnabled = process.env.NODE_ENV !== 'production';
   if (swaggerEnabled) {

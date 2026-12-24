@@ -9,3 +9,6 @@
 
 # 个人学习笔记，不提交
 /docs/study/
+
+# Docker Compose 本地自定义覆盖文件（含密码/密钥），不提交
+/.env.docker
