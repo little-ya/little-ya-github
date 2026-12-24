@@ -89,5 +89,5 @@
 
 - 三个前端页面（登录、商品列表、下单）能在新后端上跑通
 - `pnpm test` 全绿
-- `docker compose up` 一条命令起服务
+- 在 `shoppingstore-api-nest/` 目录执行 `pnpm docker:up`，一键启动 API、MySQL、Redis 和 MinIO。首次运行时自动生成 `.env.docker`，后续运行复用已有配置。
 - 压测数据优于 Express 版本
