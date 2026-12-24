@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
 import {
   buildPaginatedResult,
   type PaginatedResult,
@@ -71,6 +72,7 @@ export class ProductService {
     private readonly classificationRepository: ClassificationRepository,
     @Inject(STORAGE_SERVICE)
     private readonly storageService: StorageService,
+    private readonly productDetailCache: ProductDetailCacheService,
   ) {}
 
   async findPage(
@@ -124,11 +126,14 @@ export class ProductService {
   }
 
   async findById(id: number): Promise<ProductItemDto> {
-    const record = await this.productRepository.findActiveById(id);
-    if (!record) {
+    const detail = await this.productDetailCache.getOrLoad(id, async () => {
+      const record = await this.productRepository.findActiveById(id);
+      return record ? toProductDto(record) : null;
+    });
+    if (!detail) {
       throw new NotFoundException('商品不存在');
     }
-    return toProductDto(record);
+    return detail;
   }
 
   async create(dto: CreateProductDto, userId: number): Promise<ProductItemDto> {
@@ -143,6 +148,7 @@ export class ProductService {
       photo_urls: dto.photo_urls,
     });
 
+    await this.productDetailCache.invalidate(created.id);
     return toProductDto(created);
   }
 
@@ -186,6 +192,7 @@ export class ProductService {
       throw new NotFoundException('商品不存在');
     }
 
+    await this.productDetailCache.invalidate(id);
     return toProductDto(updated);
   }
 
@@ -197,6 +204,7 @@ export class ProductService {
     if (!deleted) {
       throw new NotFoundException('商品不存在');
     }
+    await this.productDetailCache.invalidate(id);
     return { id, deleted: true };
   }
 
@@ -220,6 +228,7 @@ export class ProductService {
     }));
 
     const storedFiles: StoredFile[] = [];
+    let photos: ProductPhotoDto[];
     try {
       for (const item of validatedFiles) {
         const stored = await this.storageService.save({
@@ -231,7 +240,7 @@ export class ProductService {
         storedFiles.push(stored);
       }
 
-      return await this.productRepository.addPhotos(
+      photos = await this.productRepository.addPhotos(
         productId,
         storedFiles.map((file) => file.url),
         userId,
@@ -248,6 +257,10 @@ export class ProductService {
       }
       throw error;
     }
+
+    // 缓存失效放在存储与入库 try/catch 之外，避免缓存异常误删已提交入库的物理图片
+    await this.productDetailCache.invalidate(productId);
+    return photos;
   }
 
   async removePhoto(
@@ -269,6 +282,7 @@ export class ProductService {
       throw new NotFoundException('商品图片不存在');
     }
 
+    await this.productDetailCache.invalidate(productId);
     return {
       id: photoId,
       product_id: productId,

@@ -1,4 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { InMemoryCacheService } from '../../cache/in-memory-cache.service.js';
+import { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
 import type { StorageService } from '../../storage/storage.interface.js';
 import type { ClassificationRepository } from '../repositories/classification.repository.js';
 import type {
@@ -50,6 +52,7 @@ describe('ProductService', () => {
     save: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   };
+  let productDetailCache: ProductDetailCacheService;
   let service: ProductService;
 
   beforeEach(() => {
@@ -70,11 +73,22 @@ describe('ProductService', () => {
       save: vi.fn(),
       delete: vi.fn().mockResolvedValue(undefined),
     };
+    productDetailCache = new ProductDetailCacheService(
+      new InMemoryCacheService(),
+      {
+        driver: 'memory',
+        keyPrefix: 'test:',
+        productDetailTtlSeconds: 300,
+        productDetailJitterSeconds: 0,
+        productNullTtlSeconds: 30,
+      },
+    );
 
     service = new ProductService(
       productRepo as unknown as ProductRepository,
       classificationRepo as unknown as ClassificationRepository,
       storage as unknown as StorageService,
+      productDetailCache,
     );
   });
 
@@ -242,6 +256,91 @@ describe('ProductService', () => {
     expect(storage.delete).toHaveBeenCalledTimes(2);
     expect(storage.delete).toHaveBeenCalledWith('products/2026-12/a.png');
     expect(storage.delete).toHaveBeenCalledWith('products/2026-12/b.png');
+  });
+
+  it('caches findById reads and invalidates cache on update, photo changes, and soft delete', async () => {
+    productRepo.findActiveById
+      .mockResolvedValueOnce(makeProduct({ id: 50, stock: 10 }))
+      .mockResolvedValueOnce(makeProduct({ id: 50, stock: 18 }));
+
+    const first = await service.findById(50);
+    const second = await service.findById(50);
+    expect(first.stock).toBe(10);
+    expect(second.stock).toBe(10);
+    expect(productRepo.findActiveById).toHaveBeenCalledTimes(1);
+
+    productRepo.updateActive.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 18 }),
+    );
+    await service.update(50, { stock: 18 }, 1);
+
+    const afterUpdate = await service.findById(50);
+    expect(afterUpdate.stock).toBe(18);
+    expect(productRepo.findActiveById).toHaveBeenCalledTimes(2);
+
+    // 上传图片与删除图片均应失效商品详情缓存
+    productRepo.findActiveById.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 18 }),
+    );
+    storage.save.mockResolvedValueOnce({
+      key: 'products/2026-12/new.png',
+      url: '/uploads/products/2026-12/new.png',
+    });
+    productRepo.addPhotos.mockResolvedValueOnce([
+      { id: 99, img_url: '/uploads/products/2026-12/new.png' },
+    ]);
+    await service.uploadPhotos(
+      50,
+      [{ buffer: PNG_BYTES, mimetype: 'image/png' }] as Express.Multer.File[],
+      1,
+    );
+    productRepo.findActiveById.mockResolvedValueOnce(
+      makeProduct({
+        id: 50,
+        stock: 18,
+        photo_info: [{ id: 99, img_url: '/uploads/products/2026-12/new.png' }],
+      }),
+    );
+    const afterUpload = await service.findById(50);
+    expect(afterUpload.photos).toHaveLength(1);
+
+    productRepo.findActiveById.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 18 }),
+    );
+    productRepo.softDeletePhoto.mockResolvedValueOnce(true);
+    await service.removePhoto(50, 99, 1);
+    productRepo.findActiveById.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 18, photo_info: [] }),
+    );
+    const afterRemovePhoto = await service.findById(50);
+    expect(afterRemovePhoto.photos).toHaveLength(0);
+
+    productRepo.softDeleteWithPhotos.mockResolvedValueOnce(true);
+    await service.remove(50, 1);
+
+    productRepo.findActiveById.mockResolvedValueOnce(null);
+    await expect(service.findById(50)).rejects.toThrow(NotFoundException);
+
+    // 负缓存命中后新建同 ID 商品应清理负缓存
+    productRepo.createWithPhotos.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 7 }),
+    );
+    await service.create(
+      {
+        product_name: '重建商品',
+        product_size: '1件',
+        product_price: 50,
+        stock: 7,
+        product_detail: '详情',
+        classification_id: 7,
+      },
+      1,
+    );
+    productRepo.findActiveById.mockResolvedValueOnce(
+      makeProduct({ id: 50, stock: 7 }),
+    );
+    const afterRecreate = await service.findById(50);
+    expect(afterRecreate.stock).toBe(7);
   });
 
   it('throws 404 when uploading photos to a non-existent product before touching storage', async () => {

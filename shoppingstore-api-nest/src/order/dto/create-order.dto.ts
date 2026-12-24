@@ -10,10 +10,10 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { MAX_ORDER_ITEM_COUNT } from '../../common/constants/order-limits.js';
 import { MAX_MYSQL_INT } from '../../common/utils/normalize-query.js';
 
 export const MAX_ORDER_ITEMS = 50;
-export const MAX_ORDER_ITEM_COUNT = 9_999;
 
 export class CreateOrderItemDto {
   @ApiProperty({

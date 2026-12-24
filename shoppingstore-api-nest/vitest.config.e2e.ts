@@ -6,5 +6,10 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    env: {
+      REDIS_URL: '',
+      CACHE_DRIVER: 'memory',
+      QUEUE_DRIVER: 'memory',
+    },
   },
 });

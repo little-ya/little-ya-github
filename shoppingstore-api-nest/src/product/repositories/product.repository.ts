@@ -470,6 +470,19 @@ export class ProductRepository {
     });
   }
 
+  async findActiveIdsByClassificationId(
+    classificationId: number,
+  ): Promise<number[]> {
+    const rows = await this.prisma.product_info.findMany({
+      where: {
+        classfication_id: classificationId,
+        is_del: false,
+      },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
   async softDeletePhoto(
     productId: number,
     photoId: number,

@@ -1316,7 +1316,7 @@ describe('Product & Classification (e2e)', () => {
     await bootstrapApp({ UPLOAD_MAX_FILE_SIZE_BYTES: '32' });
 
     const oversizedPng = Buffer.concat([VALID_PNG, Buffer.alloc(64)]);
-    await request(app.getHttpServer())
+    const res413 = await request(app.getHttpServer())
       .post('/products/1/photos')
       .set('Authorization', `Bearer ${adminToken}`)
       .attach('files', oversizedPng, {
@@ -1324,6 +1324,12 @@ describe('Product & Classification (e2e)', () => {
         contentType: 'image/png',
       })
       .expect(413);
+    expect(res413.headers['x-request-id']).toBeTruthy();
+    expect(res413.body).toEqual({
+      code: 413,
+      data: null,
+      message: expect.any(String),
+    });
   });
 
   it('exposes product and classification endpoints in Swagger OpenAPI document', async () => {

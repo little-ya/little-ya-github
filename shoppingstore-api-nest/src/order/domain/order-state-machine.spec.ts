@@ -27,6 +27,7 @@ const ALL_ACTIONS: OrderAction[] = [
   'confirm',
   'cancel',
   'adminCancel',
+  'timeoutCancel',
   'return',
 ];
 
@@ -52,6 +53,14 @@ const ALLOWED_KEY_MAP = new Map<
   ],
   [
     `${OrderStatus.PENDING_PAYMENT}:adminCancel`,
+    {
+      nextStatus: OrderStatus.CANCELLED,
+      timestampField: 'cancel_at',
+      restoreStock: true,
+    },
+  ],
+  [
+    `${OrderStatus.PENDING_PAYMENT}:timeoutCancel`,
     {
       nextStatus: OrderStatus.CANCELLED,
       timestampField: 'cancel_at',

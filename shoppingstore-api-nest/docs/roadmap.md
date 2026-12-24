@@ -54,11 +54,11 @@
 
 ## 第 5 周：缓存、队列、测试、文档
 
-- [ ] Redis 缓存商品详情，设计缓存失效策略
-- [ ] BullMQ 处理超时未支付订单自动取消
-- [ ] e2e 测试：登录 → 加购 → 下单 → 查订单
-- [ ] Swagger 全覆盖
-- [ ] 结构化日志（pino）+ 全局异常过滤器
+- [x] Redis 缓存商品详情，设计缓存失效策略（Cache-Aside + TTL 随机抖动防雪崩 + 短 TTL 负缓存防穿透 + Singleflight 防击穿 + 商品/分类/订单多模块写路径全量失效 + Redis 异常自动降级，见 `docs/2026-12-24-week5-design.md`）
+- [x] BullMQ 处理超时未支付订单自动取消（确定性 `order-timeout__<orderNo>` 延时任务、支付/取消撤回、`FOR UPDATE` 强幂等 Worker 回补库存与清缓存、`reconcileExpiredOrders` 补偿扫描及真实 Docker Redis 集成测试 `pnpm test:redis`）
+- [x] e2e 测试：登录 → 加购 → 下单 → 查订单（补齐最小可用 `cart` 模块与 `POST /orders/from-cart` 单事务结算，`test/shopping-flow.e2e-spec.ts` 完整串联）
+- [x] Swagger 全覆盖（全部 7 个 Controller 补齐标签/鉴权/RBAC 403/统一错误模型 `ApiErrorResponseDto`，并新增 `test/swagger.e2e-spec.ts` OpenAPI 自动化守卫）
+- [x] 结构化日志（pino）+ 全局异常过滤器（`PinoLoggerService` + `AsyncLocalStorage` `x-request-id` 透传与敏感字段脱敏 + 极简对称错误体 `{ code, data: null, message }` + 500 脱敏）
 
 ## 第 6 周：部署与复盘
 
@@ -83,6 +83,7 @@
 - [x] JWT 等密钥硬编码（新项目认证模块已改从 `.env` 读取并校验长度 ≥ 32）
 - [x] 密码 md5（新项目认证模块改用 bcrypt，兼容历史加盐 MD5 惰性升级；待全员升级后移除 `LEGACY_MD5_SALT` 兼容分支）
 - [ ] **TODO(minio)**：商品图片当前为本地磁盘存储（`LocalStorageService`），第 6 周引入 Docker Compose 时切换为 MinIO（S3 兼容对象存储）实现
+- [ ] 商品详情缓存 Singleflight 失效标记仅单进程有效：多实例部署前需引入缓存版本号或延迟双删（见 `docs/2026-12-24-week5-design.md` §3.1）
 
 ## 验收标准
 

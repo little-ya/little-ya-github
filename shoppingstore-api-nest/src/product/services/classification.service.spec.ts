@@ -3,10 +3,12 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
+import type { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
 import type {
   ClassificationRecord,
   ClassificationRepository,
 } from '../repositories/classification.repository.js';
+import type { ProductRepository } from '../repositories/product.repository.js';
 import { ClassificationService } from './classification.service.js';
 
 function makeRecord(
@@ -34,6 +36,12 @@ describe('ClassificationService', () => {
     updateActive: ReturnType<typeof vi.fn>;
     softDeleteIfUnused: ReturnType<typeof vi.fn>;
   };
+  let productRepo: {
+    findActiveIdsByClassificationId: ReturnType<typeof vi.fn>;
+  };
+  let productDetailCache: {
+    invalidateMany: ReturnType<typeof vi.fn>;
+  };
   let service: ClassificationService;
 
   beforeEach(() => {
@@ -45,8 +53,16 @@ describe('ClassificationService', () => {
       updateActive: vi.fn(),
       softDeleteIfUnused: vi.fn(),
     };
+    productRepo = {
+      findActiveIdsByClassificationId: vi.fn().mockResolvedValue([]),
+    };
+    productDetailCache = {
+      invalidateMany: vi.fn().mockResolvedValue(undefined),
+    };
     service = new ClassificationService(
       repo as unknown as ClassificationRepository,
+      productRepo as unknown as ProductRepository,
+      productDetailCache as unknown as ProductDetailCacheService,
     );
   });
 
@@ -102,8 +118,9 @@ describe('ClassificationService', () => {
     await expect(service.remove(404, 1)).rejects.toThrow(NotFoundException);
   });
 
-  it('returns mapped DTO on valid update', async () => {
+  it('returns mapped DTO on valid update and invalidates affected product caches when product_type changes', async () => {
     repo.updateActive.mockResolvedValueOnce(makeRecord(2, '智能手机', 1, 5));
+    productRepo.findActiveIdsByClassificationId.mockResolvedValueOnce([11, 12]);
 
     const updated = await service.update(
       2,
@@ -117,5 +134,7 @@ describe('ClassificationService', () => {
       parent_id: 1,
       sort: 5,
     });
+    expect(productRepo.findActiveIdsByClassificationId).toHaveBeenCalledWith(2);
+    expect(productDetailCache.invalidateMany).toHaveBeenCalledWith([11, 12]);
   });
 });

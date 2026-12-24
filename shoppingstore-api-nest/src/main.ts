@@ -4,16 +4,19 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import { configureApp } from './app-setup.js';
+import { PinoLoggerService } from './common/logging/pino-logger.service.js';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
+  app.useLogger(app.get(PinoLoggerService));
+
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
   const { swaggerEnabled } = configureApp(app);
 
-  // 允许前端联调
-  app.enableCors();
   // 收到 SIGTERM 时优雅关闭
   app.enableShutdownHooks();
 

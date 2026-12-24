@@ -25,6 +25,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../../auth/types/auth-user.interface.js';
 import { PositiveIntParam } from '../../common/decorators/positive-int-param.decorator.js';
+import { ApiErrorResponseDto } from '../../common/dto/api-error-response.dto.js';
 import {
   ClassificationItemDto,
   ClassificationPageResponseDto,
@@ -53,7 +54,10 @@ export class ClassificationController {
   @Get()
   @ApiOperation({ summary: '分页查询商品分类列表' })
   @ApiOkResponse({ type: ClassificationPageResponseDto })
-  @ApiBadRequestResponse({ description: '查询参数非法或互斥' })
+  @ApiBadRequestResponse({
+    description: '查询参数非法或互斥',
+    type: ApiErrorResponseDto,
+  })
   findPage(
     @Query() query: QueryClassificationDto,
   ): Promise<ClassificationPageResponseDto> {
@@ -65,7 +69,14 @@ export class ClassificationController {
   @ApiParam({ name: 'id', type: 'integer', description: '商品分类正整数 ID' })
   @ApiOperation({ summary: '查询单个商品分类详情' })
   @ApiOkResponse({ type: ClassificationItemDto })
-  @ApiNotFoundResponse({ description: '商品分类不存在' })
+  @ApiBadRequestResponse({
+    description: '分类 ID 格式非法',
+    type: ApiErrorResponseDto,
+  })
+  @ApiNotFoundResponse({
+    description: '商品分类不存在',
+    type: ApiErrorResponseDto,
+  })
   findById(@PositiveIntParam('id') id: number): Promise<ClassificationItemDto> {
     return this.classificationService.findById(id);
   }
@@ -75,9 +86,18 @@ export class ClassificationController {
   @Permissions('productClassfication:add')
   @ApiOperation({ summary: '新增商品分类' })
   @ApiCreatedResponse({ type: ClassificationItemDto })
-  @ApiBadRequestResponse({ description: '参数校验失败或父分类不存在' })
-  @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
-  @ApiForbiddenResponse({ description: '缺少 productClassfication:add 权限' })
+  @ApiBadRequestResponse({
+    description: '参数校验失败或父分类不存在',
+    type: ApiErrorResponseDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: '未登录或令牌失效',
+    type: ApiErrorResponseDto,
+  })
+  @ApiForbiddenResponse({
+    description: '缺少 productClassfication:add 权限',
+    type: ApiErrorResponseDto,
+  })
   create(
     @Body() dto: CreateClassificationDto,
     @CurrentUser() user: AuthenticatedUser,
@@ -93,11 +113,19 @@ export class ClassificationController {
   @ApiOkResponse({ type: ClassificationItemDto })
   @ApiBadRequestResponse({
     description: '参数非法、父分类不存在或构成循环引用',
+    type: ApiErrorResponseDto,
   })
-  @ApiNotFoundResponse({ description: '商品分类不存在' })
-  @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
+  @ApiNotFoundResponse({
+    description: '商品分类不存在',
+    type: ApiErrorResponseDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: '未登录或令牌失效',
+    type: ApiErrorResponseDto,
+  })
   @ApiForbiddenResponse({
     description: '缺少 productClassfication:update 权限',
+    type: ApiErrorResponseDto,
   })
   update(
     @PositiveIntParam('id') id: number,
@@ -113,11 +141,25 @@ export class ClassificationController {
   @ApiParam({ name: 'id', type: 'integer', description: '商品分类正整数 ID' })
   @ApiOperation({ summary: '软删除商品分类（存在子分类或关联商品时拒绝）' })
   @ApiOkResponse({ type: DeleteClassificationResponseDto })
-  @ApiNotFoundResponse({ description: '商品分类不存在' })
-  @ApiConflictResponse({ description: '存在未删除子分类或关联商品' })
-  @ApiUnauthorizedResponse({ description: '未登录或令牌失效' })
+  @ApiBadRequestResponse({
+    description: '分类 ID 格式非法',
+    type: ApiErrorResponseDto,
+  })
+  @ApiNotFoundResponse({
+    description: '商品分类不存在',
+    type: ApiErrorResponseDto,
+  })
+  @ApiConflictResponse({
+    description: '存在未删除子分类或关联商品',
+    type: ApiErrorResponseDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: '未登录或令牌失效',
+    type: ApiErrorResponseDto,
+  })
   @ApiForbiddenResponse({
     description: '缺少 productClassfication:deleteById 权限',
+    type: ApiErrorResponseDto,
   })
   remove(
     @PositiveIntParam('id') id: number,

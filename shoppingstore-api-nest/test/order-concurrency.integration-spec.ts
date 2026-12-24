@@ -2,13 +2,18 @@ import 'dotenv/config';
 import { ConflictException } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
+import { CacheModule } from '../src/cache/cache.module.js';
+import { CartModule } from '../src/cart/cart.module.js';
+import { CartService } from '../src/cart/services/cart.service.js';
 import { generateOrderNo } from '../src/order/domain/order-no.util.js';
 import { OrderStatus } from '../src/order/domain/order-status.enum.js';
 import { OrderModule } from '../src/order/order.module.js';
+import { OrderRepository } from '../src/order/repositories/order.repository.js';
 import { OrderService } from '../src/order/services/order.service.js';
 import { parseLocalDatabaseUrl } from '../src/prisma/database-url.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { QueueModule } from '../src/queue/queue.module.js';
 
 function resolveIsolatedTestDatabaseUrl(): string {
   const testDbUrl = process.env.CONCURRENCY_TEST_DATABASE_URL?.trim();
@@ -57,6 +62,7 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
   let moduleRef: TestingModule;
   let prisma: PrismaService;
   let orderService: OrderService;
+  let cartService: CartService;
 
   let testUserId: number;
   let testClassificationId: number;
@@ -72,15 +78,26 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
         ConfigModule.forRoot({
           isGlobal: true,
           ignoreEnvFile: true,
-          load: [() => ({ DATABASE_URL: testDbUrl })],
+          load: [
+            () => ({
+              DATABASE_URL: testDbUrl,
+              REDIS_URL: '',
+              CACHE_DRIVER: 'noop',
+              QUEUE_DRIVER: 'noop',
+            }),
+          ],
         }),
+        CacheModule,
+        QueueModule,
         PrismaModule,
+        CartModule,
         OrderModule,
       ],
     }).compile();
 
     prisma = moduleRef.get(PrismaService);
     orderService = moduleRef.get(OrderService);
+    cartService = moduleRef.get(CartService);
 
     const activeClassification = await prisma.product_classfication.findFirst({
       where: { is_del: false },
@@ -163,6 +180,12 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
         });
         await prisma.order_info.deleteMany({
           where: { id: { in: orderIds } },
+        });
+      }
+
+      if (testUserId) {
+        await prisma.shopping_car.deleteMany({
+          where: { user_id: testUserId },
         });
       }
 
@@ -519,5 +542,294 @@ describe('Order Concurrency Integration (Real MySQL InnoDB)', () => {
       select: { stock: true },
     });
     expect(finalProduct.stock).toBe(100);
+  });
+
+  it('avoids InnoDB deadlocks under concurrent empty-cart addItem and concurrent addItem + createFromCart', async () => {
+    const product = await createTestProduct('购物车并发测试商品', 20, '30.00');
+
+    // 1. 空购物车 5 并发首次加购（ReadCommitted 消除 Gap Lock + Insert Intention Lock 死锁）
+    const addResults = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        cartService.addItem(testUserId, { product_id: product.id, count: 1 }),
+      ),
+    );
+    const addFailures = addResults.filter((r) => r.status === 'rejected');
+    expect(addFailures).toHaveLength(0);
+
+    const cartBeforeCheckout = await cartService.getCart(testUserId);
+    const productLines = cartBeforeCheckout.items.filter(
+      (item) => item.product_id === product.id,
+    );
+    expect(productLines).toHaveLength(1);
+    expect(productLines[0].count).toBe(5);
+
+    // 2. 并发加购与购物车结算（统一锁序 user_info -> shopping_car -> user_address -> product_info，零 AB-BA 死锁）
+    const mixedResults = await Promise.allSettled([
+      orderService.createFromCart({ address_id: testAddressId }, testUserId),
+      cartService.addItem(testUserId, { product_id: product.id, count: 2 }),
+      cartService.addItem(testUserId, { product_id: product.id, count: 1 }),
+    ]);
+
+    const deadlocks = mixedResults.filter((r) => {
+      if (r.status !== 'rejected') return false;
+      const msg =
+        r.reason instanceof Error ? r.reason.message : String(r.reason);
+      return (
+        msg.includes('1213') ||
+        msg.includes('DEADLOCK') ||
+        msg.includes('P2034')
+      );
+    });
+    expect(deadlocks).toHaveLength(0);
+
+    const checkoutResult = mixedResults[0];
+    expect(checkoutResult.status).toBe('fulfilled');
+    if (checkoutResult.status === 'fulfilled') {
+      createdOrderNos.push(checkoutResult.value.order_no);
+      const boughtQty = checkoutResult.value.items.reduce(
+        (sum, line) => sum + line.product_count,
+        0,
+      );
+      const dbProduct = await prisma.product_info.findUniqueOrThrow({
+        where: { id: product.id },
+        select: { stock: true },
+      });
+      expect(dbProduct.stock).toBe(20 - boughtQty);
+    }
+  });
+
+  it('skips soft-deleted selected cart items in default checkout so summary and settlement stay consistent', async () => {
+    await prisma.shopping_car.deleteMany({ where: { user_id: testUserId } });
+    const validProduct = await createTestProduct('购物车有效商品', 10, '20.00');
+    const deletedProduct = await createTestProduct(
+      '购物车下架商品',
+      10,
+      '15.00',
+    );
+
+    await Promise.all(
+      Array.from({ length: 3 }, () =>
+        cartService.addItem(testUserId, {
+          product_id: validProduct.id,
+          count: 1,
+        }),
+      ),
+    );
+    await cartService.addItem(testUserId, {
+      product_id: deletedProduct.id,
+      count: 1,
+    });
+    await prisma.product_info.update({
+      where: { id: deletedProduct.id },
+      data: { is_del: true },
+    });
+
+    const summaryBeforeCheckout = await cartService.getCart(testUserId);
+    expect(summaryBeforeCheckout.selected_count).toBe(3);
+
+    const created = await orderService.createFromCart(
+      { address_id: testAddressId },
+      testUserId,
+    );
+    createdOrderNos.push(created.order_no);
+
+    expect(created.items).toHaveLength(1);
+    expect(created.items[0]).toMatchObject({
+      product_id: validProduct.id,
+      product_count: 3,
+    });
+    const validAfter = await prisma.product_info.findUniqueOrThrow({
+      where: { id: validProduct.id },
+      select: { stock: true },
+    });
+    expect(validAfter.stock).toBe(7);
+
+    // 已下架商品未被结算，其购物车项仍保留，待用户手动移除
+    const remainingDeletedRow = await prisma.shopping_car.findFirst({
+      where: {
+        user_id: testUserId,
+        product_id: deletedProduct.id,
+        is_del: false,
+      },
+    });
+    expect(remainingDeletedRow).not.toBeNull();
+  });
+
+  it('rejects early timeout cancellation before create_at cutoff and reconciles expired pending orders on real MySQL', async () => {
+    const product = await createTestProduct('超时补偿验证商品', 10, '15.00');
+    const created = await orderService.create(
+      {
+        address_id: testAddressId,
+        items: [{ product_id: product.id, product_count: 2 }],
+      },
+      testUserId,
+    );
+    createdOrderNos.push(created.order_no);
+
+    // 未到支付超时窗口的订单不得被提前取消或回补库存
+    const earlyCancel = await orderService.cancelExpiredOrder(created.order_no);
+    expect(earlyCancel).toEqual({ cancelled: false, restoredProductIds: [] });
+    const stockAfterEarlyCancel = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(stockAfterEarlyCancel.stock).toBe(8);
+
+    // 回拨 create_at 超过默认 30 分钟超时窗口，补偿扫描应幂等取消并回补库存
+    await prisma.order_info.update({
+      where: { order_no: created.order_no },
+      data: { create_at: new Date(Date.now() - 31 * 60 * 1000) },
+    });
+    // 仅向补偿流程提供本轮创建的订单，避免取消测试库里其他用户的订单。
+    const scan = vi
+      .spyOn(moduleRef.get(OrderRepository), 'findExpiredPendingOrders')
+      .mockImplementation((cutoff, limit, afterId) =>
+        prisma.order_info.findMany({
+          where: {
+            order_no: created.order_no,
+            user_id: testUserId,
+            id: { gt: afterId ?? 0 },
+            create_at: { lte: cutoff },
+            order_status_code: OrderStatus.PENDING_PAYMENT,
+            is_del: false,
+          },
+          select: { id: true, order_no: true },
+          take: limit,
+        }),
+      );
+    try {
+      expect(await orderService.reconcileExpiredOrders()).toEqual({
+        scanned: 1,
+        cancelled: 1,
+        failed: 0,
+      });
+    } finally {
+      scan.mockRestore();
+    }
+
+    const cancelledOrder = await prisma.order_info.findUniqueOrThrow({
+      where: { order_no: created.order_no },
+      select: { order_status_code: true, cancel_at: true },
+    });
+    expect(cancelledOrder.order_status_code).toBe(OrderStatus.CANCELLED);
+    expect(cancelledOrder.cancel_at).not.toBeNull();
+    const stockAfterReconcile = await prisma.product_info.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { stock: true },
+    });
+    expect(stockAfterReconcile.stock).toBe(10);
+  });
+
+  it('limits concurrent first adds to available stock', async () => {
+    const product = await createTestProduct('仅剩一件', 1, '10.00');
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        cartService.addItem(testUserId, { product_id: product.id, count: 1 }),
+      ),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toBeInstanceOf(ConflictException);
+      }
+    }
+    const cart = await cartService.getCart(testUserId);
+    expect(
+      cart.items.find((item) => item.product_id === product.id)?.count,
+    ).toBe(1);
+  });
+
+  it.each(['default', 'explicit', 'update'])(
+    'keeps merged cart selection and quantity for %s',
+    async (mode) => {
+      await prisma.shopping_car.deleteMany({ where: { user_id: testUserId } });
+      const product = await createTestProduct('重复勾选', 10, '10.00');
+      const base = {
+        user_id: testUserId,
+        product_id: product.id,
+        create_at: new Date(),
+        is_del: false,
+        created_by: testUserId,
+      };
+      await prisma.shopping_car.create({
+        data: { ...base, count: 2, selected: 0 },
+      });
+      await prisma.shopping_car.create({
+        data: { ...base, count: 3, selected: 1 },
+      });
+      const cart = await cartService.getCart(testUserId);
+      expect(cart.selected_count).toBe(5);
+      const id = cart.items[0].id;
+      if (mode === 'update') {
+        const updated = await cartService.updateItem(testUserId, id, {
+          count: 4,
+        });
+        expect(updated.selected).toBe(true);
+        return;
+      }
+      const order = await orderService.createFromCart(
+        {
+          address_id: testAddressId,
+          ...(mode === 'explicit' ? { cart_item_ids: [id] } : {}),
+        },
+        testUserId,
+      );
+      createdOrderNos.push(order.order_no);
+      expect(order.items).toMatchObject([
+        { product_id: product.id, product_count: 5 },
+      ]);
+      expect((await cartService.getCart(testUserId)).items).toHaveLength(0);
+    },
+  );
+
+  it('merges legacy duplicate active cart rows consistently on read, update and remove', async () => {
+    await prisma.shopping_car.deleteMany({ where: { user_id: testUserId } });
+    const product = await createTestProduct(
+      '购物车重复行归并商品',
+      10,
+      '19.99',
+    );
+    const now = new Date();
+    const baseRow = {
+      user_id: testUserId,
+      product_id: product.id,
+      create_at: now,
+      is_del: false,
+      created_by: testUserId,
+    };
+    await prisma.shopping_car.create({
+      data: { ...baseRow, count: 2, selected: 1 },
+    });
+    await prisma.shopping_car.create({
+      data: { ...baseRow, count: 3, selected: 0 },
+    });
+
+    const merged = await cartService.getCart(testUserId);
+    expect(merged.items).toHaveLength(1);
+    expect(merged.items[0]).toMatchObject({
+      product_id: product.id,
+      count: 5,
+      selected: true,
+      subtotal: 99.95,
+    });
+    expect(merged.total_count).toBe(5);
+    expect(merged.selected_count).toBe(5);
+
+    const updated = await cartService.updateItem(
+      testUserId,
+      merged.items[0].id,
+      { count: 4 },
+    );
+    expect(updated.count).toBe(4);
+    const afterUpdate = await cartService.getCart(testUserId);
+    expect(afterUpdate.items).toHaveLength(1);
+    expect(afterUpdate.items[0]).toMatchObject({
+      product_id: product.id,
+      count: 4,
+    });
+
+    await cartService.removeItem(testUserId, updated.id);
+    const afterRemove = await cartService.getCart(testUserId);
+    expect(afterRemove.items).toHaveLength(0);
   });
 });

@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ProductDetailCacheService } from '../../cache/product-detail-cache.service.js';
 import {
   buildPaginatedResult,
   type PaginatedResult,
@@ -23,6 +24,7 @@ import {
   ClassificationRepository,
   type ClassificationRecord,
 } from '../repositories/classification.repository.js';
+import { ProductRepository } from '../repositories/product.repository.js';
 import { buildClassificationTree } from '../utils/build-classification-tree.js';
 
 function toClassificationDto(
@@ -40,7 +42,11 @@ function toClassificationDto(
 
 @Injectable()
 export class ClassificationService {
-  constructor(private readonly repository: ClassificationRepository) {}
+  constructor(
+    private readonly repository: ClassificationRepository,
+    private readonly productRepository: ProductRepository,
+    private readonly productDetailCache: ProductDetailCacheService,
+  ) {}
 
   async getTree(): Promise<ClassificationTreeNodeDto[]> {
     const rows = await this.repository.findAllActive();
@@ -124,6 +130,12 @@ export class ClassificationService {
 
     if (!updated) {
       throw new NotFoundException('商品分类不存在');
+    }
+
+    if (dto.product_type !== undefined) {
+      const affectedProductIds =
+        await this.productRepository.findActiveIdsByClassificationId(id);
+      await this.productDetailCache.invalidateMany(affectedProductIds);
     }
 
     return toClassificationDto(updated);

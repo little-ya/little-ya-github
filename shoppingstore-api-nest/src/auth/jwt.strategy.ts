@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { setRequestUserId } from '../common/logging/request-context.js';
 import { AuthService } from './auth.service.js';
 import { readJwtConfig } from './jwt-config.js';
 import type {
@@ -32,6 +33,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!activeUser) {
       throw new UnauthorizedException('用户不存在或已被禁用');
     }
+    setRequestUserId(activeUser.userId);
     return activeUser;
   }
 }

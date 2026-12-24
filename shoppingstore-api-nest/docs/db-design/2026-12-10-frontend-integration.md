@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-22
+> 最后更新：2026-12-24
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -25,7 +25,8 @@
 | 点赞改为关联表 | `post_reaction` 替代 `praise/hate` | 点赞/点踩接口与计数 | ⏳ 待联调 |
 | 对外订单号 | `order_no` 替代自增 id | 详情、查询、展示、跳转 | ⏳ 待联调 |
 | 权限树改由后端构建 | `permission_info.parent_id` 改 NULL | 前端若自己拼树要删掉 | ⏳ 待联调 |
-| 统一响应格式 | 新 Nest Interceptor（第 3 周已实现） | 拦截器判定逻辑相反（`code === 0` 为成功） | ⏳ 待联调 |
+| 统一响应与异常格式 | 新 Nest Interceptor + 全局异常过滤器（第 3/5 周已完成） | 成功 `{ code: 0, data, message: 'ok' }`；错误极简对称 `{ code: <HTTP状态码>, data: null, message }` + `x-request-id` 头 | ⏳ 待联调 |
+| 购物车与结算接口重写 | `cart` 模块 + `POST /orders/from-cart`（第 5 周已完成） | 购物车 REST 路径、布尔 `selected` 与单事务结算 | ⏳ 待联调 |
 | 商品与分类接口重写 | `product` 模块 + Phase 4 分类树 | REST 路径、分页结构、`classification_id` 拼写与上传接口 | ⏳ 待联调 |
 | 接口路径与端口变化 | Nest 3002、无 `/api` 前缀差异 | axios baseURL 与接口路径 | ⏳ 待联调 |
 | 鉴权头与 token | JWT + Guard | `authorization` 头、过期处理 | ⏳ 待联调 |
@@ -76,10 +77,11 @@
 ### 2.1 统一响应格式
 
 - 现在：业务成功时 `resp.data.code !== 0`，拦截器 resolve 整个 `resp.data`；`code === 0` 视为业务错误。
-- 目标（2026-12-14 第 3 周已实现）：
+- 目标（2026-12-14 第 3 周 + 2026-12-24 第 5 周已完成）：
   - 全局 `TransformResponseInterceptor` 将所有标准 JSON 成功响应统一包裹为 `{ code: 0, data, message: 'ok' }`（控制器返回 `undefined` 时 `data` 为 `null`；支持 `@SkipTransform()` 透传）。
-  - 错误响应当前沿用 NestJS 标准 HTTP 状态码（`400`/`401`/`403`/`404`/`409`/`413`/`500`）与异常 JSON；第 5 周引入全局异常过滤器后统一异常体格式。
-- 前端要改：PC/APP 的 axios 响应拦截器判定逻辑必须反转（改为 `resp.data.code === 0` 成功并取 `resp.data.data`，HTTP 非 2xx 走错误分支）；PC 弹 ElMessage 与 401/403 跳转、APP 错误分支行为同步理顺。
+  - 全局 `AllExceptionsFilter` 将所有异常响应统一为极简对称 3 字段结构 `{ code: <HTTP状态码>, data: null, message }`（保留标准 HTTP 状态码 `400`/`401`/`403`/`404`/`409`/`413`/`500`；`ValidationPipe` 多条校验错误以 `；` 拼接为字符串；`500` 内部异常对外脱敏为 `"服务器内部错误"`）。
+  - 全链路请求与响应均透传或生成 `x-request-id` 响应头，排查问题时可凭此头关联后端 `pino` 结构化日志。
+- 前端要改：PC/APP 的 axios 响应拦截器判定逻辑必须反转（改为 `resp.data.code === 0` 成功并取 `resp.data.data`，HTTP 非 2xx 走错误分支直接展示 `error.response.data.message`）；PC 弹 ElMessage 与 401/403 跳转、APP 错误分支行为同步理顺。
 
 ### 2.2 接口路径与端口
 
@@ -143,6 +145,19 @@
 - 前端要改：
   - APP 结算页改为调用 `POST /orders`（不再上传前端计算的 `order_total_amount` / `product_price` / `order_status`），下单后跳转支付调用 `POST /orders/:orderNo/pay`，并对 `409` 库存不足给出明确提示；
   - APP 我的订单页与 PC 订单列表改为消费数字 `order_status`（`0..5`）和 `order_no`，补齐发货、取消、确认收货、退货操作按钮，删除按钮改为调用 `DELETE /admin/orders/:orderNo`。
+
+### 2.6 购物车模块与结算下单
+
+- 现在：
+  - APP 购物车调用旧路径 `/shoppingCar/*`，勾选状态使用 `0`/`1` 数字，结算时由前端汇总商品数组再调用下单接口并单独清购物车。
+- 目标（2026-12-24 第 5 周已完成）：
+  - 购物车接口统一为 REST（JWT 鉴权，严格隔离当前用户）：
+    - `GET /cart`：返回 `{ items, total_count, selected_count, selected_total_amount }`，每项附带最新单价、库存、首图 `cover_img`、`product_deleted` 与布尔 `selected`；
+    - `POST /cart/items`（`{ product_id, count }`）：同商品自动合并累加数量并默认勾选，超库存返回 `409`；
+    - `PATCH /cart/items/:id`（`{ count?, selected? }`）：修改数量或勾选状态；
+    - `DELETE /cart/items/:id`：软删除单条购物车项。
+  - 结算下单新增 `POST /orders/from-cart`（`{ address_id, cart_item_ids? }`）：单事务内完成锁购物车 → 原子扣库存 → 建单 → 软删已购项，并自动投递 30 分钟超时未支付自动取消任务（原 `POST /orders` 保持兼容）。
+- 前端要改：APP 购物车页切换至 `/cart` 与 `/cart/items` REST 接口，布尔值处理 `selected`；购物车结算按钮改为直接调用 `POST /orders/from-cart`，不再由前端二次调用删除购物车。
 
 ## 3. 持续补充规则
 
