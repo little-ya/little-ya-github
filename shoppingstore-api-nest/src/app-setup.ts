@@ -33,6 +33,7 @@ export function createSwaggerDocument(
     .addTag('classifications', '商品多级分类树与管理')
     .addTag('products', '商品检索、详情（Redis 缓存）、管理与图片上传')
     .addTag('cart', '买家购物车管理')
+    .addTag('addresses', '买家收货地址管理')
     .addTag('orders', '买家下单（直接/购物车结算）、查询与状态流转')
     .addTag('admin-orders', '管理端订单查询、发货、取消与终态软删')
     .addBearerAuth()

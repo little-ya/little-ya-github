@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-24
+> 最后更新：2026-12-25
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -27,6 +27,7 @@
 | 权限树改由后端构建 | `permission_info.parent_id` 改 NULL | 前端若自己拼树要删掉 | ⏳ 待联调 |
 | 统一响应与异常格式 | 新 Nest Interceptor + 全局异常过滤器（第 3/5 周已完成） | 成功 `{ code: 0, data, message: 'ok' }`；错误极简对称 `{ code: <HTTP状态码>, data: null, message }` + `x-request-id` 头 | ⏳ 待联调 |
 | 购物车与结算接口重写 | `cart` 模块 + `POST /orders/from-cart`（第 5 周已完成） | 购物车 REST 路径、布尔 `selected` 与单事务结算 | ⏳ 待联调 |
+| 收货地址接口重写 | `address` 模块（`/addresses` REST + 默认/选中互斥端点） | 地址 REST 路径、布尔 `is_default_address`/`is_checked` 与单对象响应 | ⏳ 待联调 |
 | 商品与分类接口重写 | `product` 模块 + Phase 4 分类树 | REST 路径、分页结构、`classification_id` 拼写与上传接口 | ⏳ 待联调 |
 | 接口路径与端口变化 | Nest 3002、无 `/api` 前缀差异 | axios baseURL 与接口路径 | ⏳ 待联调 |
 | 鉴权头与 token | JWT + Guard | `authorization` 头、过期处理 | ⏳ 待联调 |
@@ -158,6 +159,21 @@
     - `DELETE /cart/items/:id`：软删除单条购物车项。
   - 结算下单新增 `POST /orders/from-cart`（`{ address_id, cart_item_ids? }`）：单事务内完成锁购物车 → 原子扣库存 → 建单 → 软删已购项，并自动投递 30 分钟超时未支付自动取消任务（原 `POST /orders` 保持兼容）。
 - 前端要改：APP 购物车页切换至 `/cart` 与 `/cart/items` REST 接口，布尔值处理 `selected`；购物车结算按钮改为直接调用 `POST /orders/from-cart`，不再由前端二次调用删除购物车。
+
+### 2.7 收货地址模块
+
+- 现在：
+  - APP 调用旧路径 `/userAddress/add`、`/userAddress/edit`、`/userAddress/getAllListForUser`、`/userAddress/getDetailById`、`/userAddress/getDefaultAddress`、`/userAddress/getCheckedAddress`、`/userAddress/deleteById`；
+  - `is_default_address` 与 `is_checked` 使用 `0`/`1` 数字，`getDefaultAddress` / `getCheckedAddress` 返回数组（空数组表示未设置），列表页切换选中地址时回传整条地址对象调 `edit`。
+- 目标（2026-12-25 `address` 模块已完成）：
+  - 收货地址接口统一为 REST（JWT 鉴权，严格隔离当前用户，非本人资源统一返回 `404`）：
+    - `GET /addresses`：返回当前用户全部有效地址列表 `AddressDto[]`（按 `is_default_address DESC, is_checked DESC, create_at DESC, id DESC` 排序）；
+    - `GET /addresses/default`、`GET /addresses/checked`：直接返回单条 `AddressDto | null`（未设置时 `data` 为 `null`，不再包单元素数组）；
+    - `GET /addresses/:id`：返回单条 `AddressDto`；
+    - `POST /addresses`、`PATCH /addresses/:id`：新增与部分更新收货地址（`is_default_address`、`is_checked` 统一为布尔值；设为 `true` 时同事务自动清除该用户其他地址对应标记；单用户上限 50 条）；
+    - `POST /addresses/:id/default`、`POST /addresses/:id/check`：一键设为默认/当前选中结算地址；
+    - `DELETE /addresses/:id`：软删除单条收货地址，保留历史订单引用，返回 `{ id, deleted: true }`。
+- 前端要改：APP 地址列表、编辑页与下单确认页（`AddressList.vue` / `NewAddress.vue` / `OrderPay.vue`）切换至 `/addresses` REST 路径，布尔值处理 `is_default_address` 与 `is_checked`，`default`/`checked` 按单对象或 `null` 消费，选中地址直接调用 `POST /addresses/:id/check`。
 
 ## 3. 持续补充规则
 

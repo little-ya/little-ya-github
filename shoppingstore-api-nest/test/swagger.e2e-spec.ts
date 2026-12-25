@@ -39,6 +39,15 @@ const EXPECTED_OPERATIONS: Array<{
   { path: '/cart/items', method: 'post' },
   { path: '/cart/items/{id}', method: 'patch' },
   { path: '/cart/items/{id}', method: 'delete' },
+  { path: '/addresses', method: 'get' },
+  { path: '/addresses/default', method: 'get' },
+  { path: '/addresses/checked', method: 'get' },
+  { path: '/addresses/{id}', method: 'get' },
+  { path: '/addresses', method: 'post' },
+  { path: '/addresses/{id}', method: 'patch' },
+  { path: '/addresses/{id}/default', method: 'post' },
+  { path: '/addresses/{id}/check', method: 'post' },
+  { path: '/addresses/{id}', method: 'delete' },
   { path: '/orders', method: 'post' },
   { path: '/orders/from-cart', method: 'post' },
   { path: '/orders', method: 'get' },
@@ -104,6 +113,25 @@ describe('Swagger OpenAPI Full Coverage Guard (e2e)', () => {
 
       expect(doc.components?.schemas?.ApiErrorResponseDto).toBeDefined();
       expect(directDoc.components?.schemas?.ApiErrorResponseDto).toBeDefined();
+      expect(doc.components?.schemas?.AddressDto).toBeDefined();
+
+      for (const nullablePath of ['/addresses/default', '/addresses/checked']) {
+        const schema = (
+          doc.paths[nullablePath]?.get?.responses?.['200'] as {
+            content?: {
+              'application/json'?: {
+                schema?: { oneOf?: Array<Record<string, unknown>> };
+              };
+            };
+          }
+        )?.content?.['application/json']?.schema;
+        expect(schema?.oneOf).toEqual(
+          expect.arrayContaining([
+            { $ref: '#/components/schemas/AddressDto' },
+            { type: 'null' },
+          ]),
+        );
+      }
 
       for (const spec of EXPECTED_OPERATIONS) {
         const pathItem = doc.paths[spec.path];

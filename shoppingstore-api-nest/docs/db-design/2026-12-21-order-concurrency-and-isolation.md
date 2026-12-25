@@ -1,10 +1,10 @@
 # 订单并发防超卖与 MySQL 事务隔离级别分析（2026-12-21）
 
 > **状态：✅ 已完成**
-> 最后更新：2026-12-22
+> 最后更新：2026-12-25
 > 关联设计：[../2026-12-21-order-design.md](../2026-12-21-order-design.md)
 > 关联脚本：[../../prisma/sql/phase6-order-stock.sql](../../prisma/sql/phase6-order-stock.sql)
-> 并发测试：[../../test/order-concurrency.integration-spec.ts](../../test/order-concurrency.integration-spec.ts)
+> 并发测试：[../../test/order-concurrency.integration-spec.ts](../../test/order-concurrency.integration-spec.ts)、[../../test/address-concurrency.integration-spec.ts](../../test/address-concurrency.integration-spec.ts)
 
 ## 状态总览
 
@@ -67,7 +67,9 @@ WHERE id = ? AND is_del = 0 AND stock >= ?
 若订单 1 先扣商品 A 再扣商品 B，订单 2 先扣商品 B 再扣商品 A，两个事务各自持有第一把 X 锁并等待对方释放第二把 X 锁，InnoDB 会立即检测到环形等待并抛出 **死锁错误（MySQL 1213 `ER_LOCK_DEADLOCK`）**。
 
 本项目通过**全链路单向锁序 DAG**从结构上消除环路：
-- **下单**：`user_address (FOR SHARE)` → `product_info (按 product_id ASC 逐行 X Lock)` → 插入新 `order_info` / `order_detail_info`
+- **直接下单（`POST /orders`）**：`user_info (FOR SHARE)` → `user_address (FOR SHARE)` → `product_info (按 product_id ASC 逐行 X Lock)` → 插入新 `order_info` / `order_detail_info`
+- **购物车结算（`POST /orders/from-cart`）**：`user_info (FOR SHARE)` → `shopping_car (按 id ASC FOR UPDATE)` → `user_address (FOR SHARE)` → `product_info (按 product_id ASC 逐行 X Lock)` → 插入新 `order_info` / `order_detail_info` → 软删已购 `shopping_car`
+- **购物车加购 / 收货地址写操作**：`user_info (FOR UPDATE)` → `shopping_car` / `user_address`（同向依赖 `user_info`，不反向等待下单锁）
 - **取消 / 退货**：`order_info (FOR UPDATE)` → `product_info (按 product_id ASC 逐行 X Lock)`
 - **支付 / 发货 / 确认收货 / 终态软删**：`order_info (FOR UPDATE)`
 - **后台商品编辑**：`product_info (FOR UPDATE)` → `product_classfication (FOR SHARE)`
