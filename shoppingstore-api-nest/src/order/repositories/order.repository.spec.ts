@@ -62,10 +62,11 @@ function makeOrderRecord(overrides?: Partial<OrderRecord>): OrderRecord {
 }
 
 describe('OrderRepository', () => {
-  it('sorts items by product_id ASC, locks address FOR SHARE, atomically deducts stock, and computes authoritative totals', async () => {
+  it('locks user_info before user_address FOR SHARE, sorts items by product_id ASC, atomically deducts stock, and computes authoritative totals', async () => {
     const queryRaw = vi
       .fn()
-      .mockResolvedValueOnce([{ id: 3 }]) // address FOR SHARE
+      .mockResolvedValueOnce([{ id: 2 }]) // user_info FOR SHARE
+      .mockResolvedValueOnce([{ id: 3 }]) // user_address FOR SHARE
       .mockResolvedValueOnce([
         { id: 1, product_price: '19.99' },
         { id: 5, product_price: '100.00' },
@@ -99,7 +100,17 @@ describe('OrderRepository', () => {
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
       isolationLevel: 'RepeatableRead',
     });
+    expect(String(queryRaw.mock.calls[0][0].join(''))).toContain(
+      'FROM user_info',
+    );
     expect(String(queryRaw.mock.calls[0][0].join(''))).toContain('FOR SHARE');
+    expect(String(queryRaw.mock.calls[1][0].join(''))).toContain(
+      'FROM user_address',
+    );
+    expect(String(queryRaw.mock.calls[1][0].join(''))).not.toContain(
+      'JOIN user_info',
+    );
+    expect(String(queryRaw.mock.calls[1][0].join(''))).toContain('FOR SHARE');
     // Must deduct product_id=1 before product_id=5
     expect(executeRaw).toHaveBeenCalledTimes(2);
     expect(executeRaw.mock.calls[0].slice(1)).toEqual([3, 1, 3]);
@@ -120,7 +131,10 @@ describe('OrderRepository', () => {
   });
 
   it('rejects missing/foreign address with 400 before deducting stock', async () => {
-    const queryRaw = vi.fn().mockResolvedValueOnce([]);
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: 2 }]) // user_info FOR SHARE
+      .mockResolvedValueOnce([]); // user_address missing
     const executeRaw = vi.fn();
     const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw };
     const prisma = {
@@ -139,9 +153,31 @@ describe('OrderRepository', () => {
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
+  it('rejects deleted/missing user with 404 before locking address or deducting stock', async () => {
+    const queryRaw = vi.fn().mockResolvedValueOnce([]);
+    const executeRaw = vi.fn();
+    const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+
+    const repo = new OrderRepository(prisma);
+    await expect(
+      repo.createOrder({
+        orderNo: 'SO0001',
+        userId: 999,
+        addressId: 3,
+        items: [{ product_id: 1, product_count: 1 }],
+      }),
+    ).rejects.toThrow(NotFoundException);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(executeRaw).not.toHaveBeenCalled();
+  });
+
   it('distinguishes soft-deleted/missing product (400) vs insufficient stock (409) when atomic UPDATE affects 0 rows', async () => {
     const queryRawDeleted = vi
       .fn()
+      .mockResolvedValueOnce([{ id: 2 }])
       .mockResolvedValueOnce([{ id: 3 }])
       .mockResolvedValueOnce([{ id: 1, is_del: 1, stock: 50 }]);
     const txDeleted = {
@@ -165,6 +201,7 @@ describe('OrderRepository', () => {
 
     const queryRawLowStock = vi
       .fn()
+      .mockResolvedValueOnce([{ id: 2 }])
       .mockResolvedValueOnce([{ id: 3 }])
       .mockResolvedValueOnce([{ id: 1, is_del: 0, stock: 2 }]);
     const txLowStock = {

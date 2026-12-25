@@ -253,7 +253,17 @@ export class OrderRepository {
   }): Promise<OrderRecord> {
     const now = new Date();
     return this.prisma.$transaction(
-      async (tx) => this.createOrderInTx(tx, { ...input, now }),
+      async (tx) => {
+        // 与 cart / address / createOrderFromCart 保持全仓单向锁序 DAG：
+        // user_info -> shopping_car -> user_address -> product_info -> order_info
+        const users = await tx.$queryRaw<Array<{ id: number }>>`
+          SELECT id FROM user_info WHERE id = ${input.userId} AND is_del = 0 FOR SHARE
+        `;
+        if (users.length === 0) {
+          throw new NotFoundException('用户不存在');
+        }
+        return this.createOrderInTx(tx, { ...input, now });
+      },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
   }
@@ -396,14 +406,13 @@ export class OrderRepository {
       (a, b) => a.product_id - b.product_id,
     );
 
-    // 1. 锁定并校验收货地址（归属当前用户且未软删）
+    // 1. 锁定并校验收货地址（调用方已先锁 user_info FOR SHARE，此处单表锁 user_address 保持单向锁序）
     const lockedAddress = await tx.$queryRaw<Array<{ id: number }>>`
-      SELECT a.id
-      FROM user_address a
-      JOIN user_info u ON u.id = a.user_id
-      WHERE a.id = ${input.addressId}
-        AND a.user_id = ${input.userId}
-        AND a.is_del = 0
+      SELECT id
+      FROM user_address
+      WHERE id = ${input.addressId}
+        AND user_id = ${input.userId}
+        AND is_del = 0
       FOR SHARE
     `;
     if (lockedAddress.length === 0) {

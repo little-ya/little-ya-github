@@ -152,6 +152,7 @@ pnpm build             # 产物在 dist/
 - `POST /products`、`PATCH /products/:id`、`DELETE /products/:id`：商品管理 CRUD（需对应 `productInfo:*` 权限，写操作自动失效详情缓存）
 - `POST /products/:id/photos`、`DELETE /products/:id/photos/:photoId`：商品图片上传（Multer 魔数校验 + `local` 本地磁盘 / `s3` MinIO 双轨存储）与软删
 - `GET /cart`、`POST /cart/items`、`PATCH /cart/items/:id`、`DELETE /cart/items/:id`：买家购物车列表汇总、加购合并、修改数量/勾选与移除
+- `GET /addresses`、`GET /addresses/default`、`GET /addresses/checked`、`GET /addresses/:id`、`POST /addresses`、`PATCH /addresses/:id`、`POST /addresses/:id/default`、`POST /addresses/:id/check`、`DELETE /addresses/:id`：买家收货地址管理（默认/选中同事务唯一互斥、跨用户隔离、软删保留历史订单引用）
 - `POST /orders`、`POST /orders/from-cart`、`GET /orders`、`GET /orders/:orderNo`、`POST /orders/:orderNo/pay|cancel|confirm|return`：买家侧直接下单与购物车单事务结算（原子扣库存 + 服务端计价 + 对外 `order_no` + BullMQ 超时自动取消）、订单查询与状态机流转
 - `GET /admin/orders`、`GET /admin/orders/:orderNo`、`POST /admin/orders/:orderNo/ship|cancel`、`DELETE /admin/orders/:orderNo`：管理侧订单查询、发货、取消与终态软删（需对应 `orderInfo:*` 权限）
 - `GET /docs` / `GET /docs-json`：Swagger 接口文档（非生产环境启用，全接口覆盖）
@@ -170,7 +171,7 @@ pnpm build             # 产物在 dist/
 | `commentInfoRouter` | `comment` | 待迁移 |
 | `shoppingCarRouter` | `cart` | 已完成（加购合并、列表汇总、修改数量/勾选、软删及 `POST /orders/from-cart` 结算闭环） |
 | `orderInfoRouter` / `orderDetailInfoService` | `order` | 已完成（库存扣减防超卖、事务下单、`order_no`、6 状态机与并发集成测试） |
-| `userAddressRouter` | `address` | 待迁移 |
+| `userAddressRouter` | `address` | 已完成（CRUD、默认/选中查询与互斥切换、单用户上限校验、跨用户隔离与软删除） |
 | `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 鉴权 Guard 与权限树已就绪（管理 CRUD 待迁移） |
 
 ## 目录
@@ -189,6 +190,7 @@ src/
 ├── auth/             # 认证模块、JWT 策略与 RBAC Guard
 ├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
 ├── cart/             # 买家购物车模块（Controller/Service/Repository）
+├── address/          # 买家收货地址模块（Controller/Service/Repository）
 ├── order/            # 订单模块、6 状态机、防超卖扣减、购物车结算、BullMQ 超时取消 Worker 与管理侧 RBAC 接口
 ├── prisma/           # PrismaModule / PrismaService
 └── generated/        # Prisma Client 生成产物（不提交）

@@ -152,6 +152,12 @@ describe('Order & AdminOrder (e2e)', () => {
           const sql = isSqlObject ? stringsOrSql.sql : stringsOrSql.join('?');
           const params = isSqlObject ? stringsOrSql.values : values;
 
+          if (sql.includes('FROM user_info')) {
+            const userId = Number(params[0]);
+            const found = users.find((u) => u.id === userId && !u.is_del);
+            return found ? [{ id: found.id }] : [];
+          }
+
           if (sql.includes('FROM user_address')) {
             const addrId = Number(params[0]);
             const userId = Number(params[1]);
