@@ -59,7 +59,8 @@ export class AddressController {
   })
   @ApiOkResponse({
     schema: {
-      oneOf: [{ $ref: getSchemaPath(AddressDto) }, { type: 'null' }],
+      nullable: true,
+      allOf: [{ $ref: getSchemaPath(AddressDto) }],
     },
     description: '默认收货地址；若尚未设置默认地址则 data 为 null',
   })
@@ -79,7 +80,8 @@ export class AddressController {
   })
   @ApiOkResponse({
     schema: {
-      oneOf: [{ $ref: getSchemaPath(AddressDto) }, { type: 'null' }],
+      nullable: true,
+      allOf: [{ $ref: getSchemaPath(AddressDto) }],
     },
     description: '当前选中的结算收货地址；若尚未选中则 data 为 null',
   })

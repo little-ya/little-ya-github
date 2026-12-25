@@ -120,17 +120,20 @@ describe('Swagger OpenAPI Full Coverage Guard (e2e)', () => {
           doc.paths[nullablePath]?.get?.responses?.['200'] as {
             content?: {
               'application/json'?: {
-                schema?: { oneOf?: Array<Record<string, unknown>> };
+                schema?: {
+                  nullable?: boolean;
+                  allOf?: Array<Record<string, unknown>>;
+                  oneOf?: Array<Record<string, unknown>>;
+                };
               };
             };
           }
         )?.content?.['application/json']?.schema;
-        expect(schema?.oneOf).toEqual(
-          expect.arrayContaining([
-            { $ref: '#/components/schemas/AddressDto' },
-            { type: 'null' },
-          ]),
-        );
+        expect(schema?.nullable).toBe(true);
+        expect(schema?.allOf).toEqual([
+          { $ref: '#/components/schemas/AddressDto' },
+        ]);
+        expect(schema?.oneOf).toBeUndefined();
       }
 
       for (const spec of EXPECTED_OPERATIONS) {

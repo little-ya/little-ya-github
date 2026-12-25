@@ -269,6 +269,10 @@ describe('Real Redis Cache & BullMQ Delayed Cancel Integration', () => {
         const sql = getSqlText(sqlObj);
         const vals = getSqlValues(sqlObj, rest);
 
+        if (sql.includes('FROM user_info')) {
+          const [userId] = vals as [number];
+          return userId === buyer.id && !buyer.is_del ? [{ id: buyer.id }] : [];
+        }
         if (sql.includes('FROM user_address')) {
           const [addressId, userId] = vals as [number, number];
           return addressId === address.id && userId === address.user_id
@@ -763,6 +767,12 @@ describe('Real Redis Cache & BullMQ Delayed Cancel Integration', () => {
       $queryRaw: vi.fn(async (sqlObj: unknown, ...rest: unknown[]) => {
         const sql = getSqlText(sqlObj);
         const vals = getSqlValues(sqlObj, rest);
+        if (sql.includes('FROM user_info')) {
+          const [userId] = vals as [number];
+          return userId === degradedUser.id && !degradedUser.is_del
+            ? [{ id: degradedUser.id }]
+            : [];
+        }
         if (sql.includes('FROM user_address')) return [{ id: 100 }];
         if (sql.includes('FROM product_info') && sql.includes('IN (')) {
           return [{ id: 1, product_price: '50.00' }];

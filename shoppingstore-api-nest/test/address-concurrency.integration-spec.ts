@@ -357,8 +357,8 @@ describe('Address Concurrency & Order Lock-Order Integration (Real MySQL InnoDB)
     );
     expect(mixedRejections).toEqual([]);
 
-    // 2. 并发直接下单与软删除同一地址：只允许成功或 400 地址不存在，严禁死锁 (1213)
-    const raceTasks = [
+    // 2. 并发直接下单与软删除同一地址：软删必须成功，下单只允许成功或因地址已软删报 400，严禁死锁 (1213)
+    const [removeResult, ...orderResults] = await Promise.allSettled([
       addressService.remove(userId, addrB.id),
       ...Array.from({ length: 8 }, () =>
         orderService
@@ -374,13 +374,22 @@ describe('Address Concurrency & Order Lock-Order Integration (Real MySQL InnoDB)
             return order;
           }),
       ),
-    ];
+    ]);
 
-    const raceResults = await Promise.allSettled(raceTasks);
-    const unexpectedRaceErrors = raceResults.filter(
-      (r) =>
-        r.status === 'rejected' && !(r.reason instanceof BadRequestException),
-    );
-    expect(unexpectedRaceErrors).toEqual([]);
+    expect(removeResult.status).toBe('fulfilled');
+    if (removeResult.status === 'fulfilled') {
+      expect(removeResult.value).toEqual({ id: addrB.id, deleted: true });
+    }
+
+    const unexpectedOrderErrors = orderResults.filter((r) => {
+      if (r.status !== 'rejected') {
+        return false;
+      }
+      return !(
+        r.reason instanceof BadRequestException &&
+        r.reason.message.includes('收货地址不存在或无权使用')
+      );
+    });
+    expect(unexpectedOrderErrors).toEqual([]);
   });
 });
