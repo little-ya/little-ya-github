@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-25
+> 最后更新：2026-12-28
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -28,6 +28,7 @@
 | 统一响应与异常格式 | 新 Nest Interceptor + 全局异常过滤器（第 3/5 周已完成） | 成功 `{ code: 0, data, message: 'ok' }`；错误极简对称 `{ code: <HTTP状态码>, data: null, message }` + `x-request-id` 头 | ⏳ 待联调 |
 | 购物车与结算接口重写 | `cart` 模块 + `POST /orders/from-cart`（第 5 周已完成） | 购物车 REST 路径、布尔 `selected` 与单事务结算 | ⏳ 待联调 |
 | 收货地址接口重写 | `address` 模块（`/addresses` REST + 默认/选中互斥端点） | 地址 REST 路径、布尔 `is_default_address`/`is_checked` 与单对象响应 | ⏳ 待联调 |
+| 用户管理、头像上传与找回密码重写 | `user` 模块（`/users/me*`、`/users/password-reset/*`、`/admin/users*`、`/admin/users/:id/roles`） | 管理端 REST 路径与分页字段、PC 头像改 `multipart/form-data`、角色分配路径与找回密码页接入 | ⏳ 待联调 |
 | 商品与分类接口重写 | `product` 模块 + Phase 4 分类树 | REST 路径、分页结构、`classification_id` 拼写与上传接口 | ⏳ 待联调 |
 | 接口路径与端口变化 | Nest 3002、无 `/api` 前缀差异 | axios baseURL 与接口路径 | ⏳ 待联调 |
 | 鉴权头与 token | JWT + Guard | `authorization` 头、过期处理 | ⏳ 待联调 |
@@ -174,6 +175,29 @@
     - `POST /addresses/:id/default`、`POST /addresses/:id/check`：一键设为默认/当前选中结算地址；
     - `DELETE /addresses/:id`：软删除单条收货地址，保留历史订单引用，返回 `{ id, deleted: true }`。
 - 前端要改：APP 地址列表、编辑页与下单确认页（`AddressList.vue` / `NewAddress.vue` / `OrderPay.vue`）切换至 `/addresses` REST 路径，布尔值处理 `is_default_address` 与 `is_checked`，`default`/`checked` 按单对象或 `null` 消费，选中地址直接调用 `POST /addresses/:id/check`。
+
+### 2.8 用户管理、个人头像与找回密码
+
+- 现在：
+  - PC 端用户管理调用 `/userInfo/getListByPage`、`/userInfo/findById/:id`、`/userInfo/add`、`/userInfo/update/:id`、`/userInfo/deleteById/:id`，头像上传调 `POST /userInfo/uploadUserAvatar` 传 JSON `base64`；角色分配调 `/userRoleInfo/getUserRoleByUserId` 与 `PUT /userRoleInfo/saveRoleData/:user_id`（负载 `{ roleList }`）。
+  - APP 端 `My.vue` 上传头像调 `POST /api/userInfo/editUserAvater`（`multipart/form-data` 字段 `avatar`），“编辑资料”按钮与登录页“忘记密码”链接尚未对接接口。
+- 目标（2026-12-28 `user` 模块已完成）：
+  - **用户自助（JWT 鉴权）**：
+    - `PATCH /users/me`：更新当前用户 `nick_name` / `telephone` / `email` / `avatar`，返回 `SafeUserDto`；
+    - `POST /users/me/avatar`：`multipart/form-data`（字段 `avatar`）上传并更新头像，返回 `SafeUserDto`；
+    - `POST /users/me/password`：传 `{ current_password, new_password }` 修改密码（旧密码错误返回 `400` 避免误触 401 登出）。
+  - **找回密码（`@Public()`）**：
+    - `POST /users/password-reset/request`（`{ account }`）：统一返回 `{ accepted: true }` 防枚举，向绑定邮箱发送含 `?token=` 的 30 分钟一次性链接；
+    - `POST /users/password-reset/confirm`（`{ token, new_password }`）：校验令牌并更新密码。
+  - **管理端用户与角色（RBAC 鉴权）**：
+    - `GET /admin/users`（`page`/`pageSize`/`account`/`telephone`，返回 `{ items, total, page, pageSize, totalPages }`，每项聚合有效 `roles: [{ id, role_name }]`）、`GET /admin/users/:id`（`userInfo:getListByPage`）；
+    - `POST /admin/users`（`userInfo:add`，支持可选 `role_ids`，未传时自动绑定默认普通用户角色 `id=2`）；
+    - `PATCH /admin/users/:id`、`POST /admin/users/avatar`（`userInfo:update`，改为 `multipart/form-data` 字段 `avatar`，返回 `{ url }`）；
+    - `DELETE /admin/users/:id`（`userInfo:deleteById`，禁删当前登录账号 `409`，软删后目标 JWT 即时失效）；
+    - `GET /admin/users/:id/roles`、`PUT /admin/users/:id/roles`（`userRoleInfo:saveRoleData`，请求体 `{ role_ids: number[] }`，返回最新 `[{ id, role_name }]`）。
+- 前端要改：
+  - PC `UserInfoList.vue` / `AddUserInfo.vue` / `EditUserInfo.vue` 切换至 `/admin/users` REST 路径与统一分页结构；`vue-cropper` 改为 `getCropBlob` + `FormData`（字段 `avatar`）调用 `POST /admin/users/avatar` 取 `data.url`；`AuthRole.vue` 切换至 `GET/PUT /admin/users/:id/roles` 并传 `{ role_ids }`；
+  - APP `My.vue` 头像上传切换至 `POST /users/me/avatar` 取 `data.avatar`，后续可按需接入 `PATCH /users/me`、`POST /users/me/password` 与找回密码页面。
 
 ## 3. 持续补充规则
 

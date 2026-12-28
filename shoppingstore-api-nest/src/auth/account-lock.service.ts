@@ -1,0 +1,134 @@
+import { createHash } from 'node:crypto';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+// 锁等待 3s，远小于承载会话锁的 10s 事务超时，避免触碰 Prisma 默认 5s 超时
+const ACCOUNT_LOCK_TIMEOUT_SECONDS = 3;
+const ACCOUNT_LOCK_TX_TIMEOUT_MS = 10_000;
+// 限制同时占用锁会话的并发数，确保连接池始终保留空闲连接给自动提交读写
+const MAX_CONCURRENT_ACCOUNT_LOCKS = 4;
+
+export function buildAccountLockKey(account: string): string {
+  const normalized = account.trim().toLowerCase();
+  const digest = createHash('sha256')
+    .update(normalized)
+    .digest('hex')
+    .slice(0, 32);
+  return `auth:reg:${digest}`;
+}
+
+export function isPrismaUniqueError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
+}
+
+@Injectable()
+export class AccountLockService {
+  private readonly logger = new Logger(AccountLockService.name);
+  private readonly accountLocks = new Map<string, Promise<void>>();
+  private activeLockHolders = 0;
+  private readonly lockWaitQueue: Array<() => void> = [];
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  async withAccountLock<T>(account: string, fn: () => Promise<T>): Promise<T> {
+    // 对齐 MySQL utf8mb4_general_ci 大小写不敏感比较，防止 'Alice' 与 'alice' 并发走不同锁键
+    const normalizedAccount = account.trim().toLowerCase();
+    return this.withProcessAccountLock(normalizedAccount, () =>
+      this.withAdvisoryLock(normalizedAccount, fn),
+    );
+  }
+
+  private async withAdvisoryLock<T>(
+    account: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const lockKey = buildAccountLockKey(account);
+
+    try {
+      return await this.prisma.$transaction(
+        async (lockTx) => {
+          const lockRows = await lockTx.$queryRaw<
+            Array<{ locked: number | bigint | null }>
+          >`
+            SELECT GET_LOCK(${lockKey}, ${ACCOUNT_LOCK_TIMEOUT_SECONDS}) AS locked
+          `;
+          if (Number(lockRows[0]?.locked) !== 1) {
+            throw new ConflictException('账号操作请求处理中，请稍后重试');
+          }
+
+          try {
+            return await fn();
+          } finally {
+            try {
+              await lockTx.$queryRaw`SELECT RELEASE_LOCK(${lockKey})`;
+            } catch (releaseError) {
+              this.logger.warn(
+                `Failed to release account lock ${lockKey}: ${
+                  releaseError instanceof Error
+                    ? releaseError.message
+                    : String(releaseError)
+                }`,
+              );
+            }
+          }
+        },
+        { timeout: ACCOUNT_LOCK_TX_TIMEOUT_MS },
+      );
+    } catch (error) {
+      if (isPrismaUniqueError(error)) {
+        throw new ConflictException('账号已存在');
+      }
+      throw error;
+    }
+  }
+
+  private async withProcessAccountLock<T>(
+    account: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.accountLocks.get(account) ?? Promise.resolve();
+    let releaseAccount!: () => void;
+    const next = new Promise<void>((resolve) => {
+      releaseAccount = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.accountLocks.set(account, tail);
+
+    await prev;
+    await this.acquireLockSlot();
+    try {
+      return await fn();
+    } finally {
+      this.releaseLockSlot();
+      releaseAccount();
+      if (this.accountLocks.get(account) === tail) {
+        this.accountLocks.delete(account);
+      }
+    }
+  }
+
+  private async acquireLockSlot(): Promise<void> {
+    if (this.activeLockHolders < MAX_CONCURRENT_ACCOUNT_LOCKS) {
+      this.activeLockHolders += 1;
+      return;
+    }
+    // 槽位由 releaseLockSlot 直接交接给队首等待者，避免微任务间隙被插队
+    await new Promise<void>((resolve) => {
+      this.lockWaitQueue.push(resolve);
+    });
+  }
+
+  private releaseLockSlot(): void {
+    const nextWaiter = this.lockWaitQueue.shift();
+    if (nextWaiter) {
+      nextWaiter();
+      return;
+    }
+    this.activeLockHolders -= 1;
+  }
+}

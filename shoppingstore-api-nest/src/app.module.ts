@@ -15,6 +15,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductModule } from './product/product.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { StorageModule } from './storage/storage.module.js';
+import { UserModule } from './user/user.module.js';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { StorageModule } from './storage/storage.module.js';
     CartModule,
     AddressModule,
     OrderModule,
+    UserModule,
   ],
   controllers: [AppController],
   providers: [
