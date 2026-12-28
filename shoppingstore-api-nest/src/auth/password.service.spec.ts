@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PasswordService } from './password.service.js';
 
@@ -60,6 +61,17 @@ describe('PasswordService', () => {
     });
     expect(await service.verify('123456', 'plaintext-password')).toEqual({
       valid: false,
+      needsUpgrade: false,
+    });
+  });
+
+  it('prevents bcrypt truncation on hash() and skips MD5 lazy upgrade when plain exceeds 72 UTF-8 bytes', async () => {
+    const longCjk = '密'.repeat(25); // 75 UTF-8 bytes
+    await expect(service.hash(longCjk)).rejects.toThrow(BadRequestException);
+
+    const legacyMd5 = createHash('md5').update(longCjk).digest('hex');
+    expect(await service.verify(longCjk, legacyMd5)).toEqual({
+      valid: true,
       needsUpgrade: false,
     });
   });

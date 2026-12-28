@@ -25,7 +25,13 @@ INSERT INTO permission_info (id, permission_name, permission_type, permission_ke
   (8, '订单管理', 1, 'order:menu', 'Tickets', '/order', NULL, 0, 20, '演示菜单根节点', NOW()),
   (9, '查询订单列表与详情', 2, 'orderInfo:getListByPage', NULL, NULL, NULL, 8, 21, NULL, NOW()),
   (10, '订单发货与取消', 2, 'orderInfo:update', NULL, NULL, NULL, 8, 22, NULL, NOW()),
-  (11, '删除终态订单', 2, 'orderInfo:deleteById', NULL, NULL, NULL, 8, 23, NULL, NOW());
+  (11, '删除终态订单', 2, 'orderInfo:deleteById', NULL, NULL, NULL, 8, 23, NULL, NOW()),
+  (12, '用户管理', 1, 'user:menu', 'User', '/user', NULL, 0, 30, '演示菜单根节点', NOW()),
+  (13, '查询用户列表与详情', 2, 'userInfo:getListByPage', NULL, NULL, NULL, 12, 31, NULL, NOW()),
+  (14, '新增用户', 2, 'userInfo:add', NULL, NULL, NULL, 12, 32, NULL, NOW()),
+  (15, '更新用户与上传头像', 2, 'userInfo:update', NULL, NULL, NULL, 12, 33, NULL, NOW()),
+  (16, '删除用户', 2, 'userInfo:deleteById', NULL, NULL, NULL, 12, 34, NULL, NOW()),
+  (17, '分配用户角色', 2, 'userRoleInfo:saveRoleData', NULL, NULL, NULL, 12, 35, NULL, NOW());
 
 INSERT INTO role_permission_info (role_id, permission_id, create_at) VALUES
   (1, 1, NOW()),
@@ -38,7 +44,13 @@ INSERT INTO role_permission_info (role_id, permission_id, create_at) VALUES
   (1, 8, NOW()),
   (1, 9, NOW()),
   (1, 10, NOW()),
-  (1, 11, NOW());
+  (1, 11, NOW()),
+  (1, 12, NOW()),
+  (1, 13, NOW()),
+  (1, 14, NOW()),
+  (1, 15, NOW()),
+  (1, 16, NOW()),
+  (1, 17, NOW());
 
 -- 3. 演示用户（脱敏占位信息）
 INSERT INTO user_info (id, account, password, nick_name, avatar, telephone, email, create_at) VALUES

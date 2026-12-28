@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { buildAccountLockKey } from './account-lock.service.js';
 import { AuthService } from './auth.service.js';
 import { PasswordService } from './password.service.js';
 
@@ -11,7 +12,7 @@ interface MockPrisma {
   user_info: {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
-    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   user_role_info: {
     findMany: ReturnType<typeof vi.fn>;
@@ -25,7 +26,7 @@ function createMockPrisma(): MockPrisma {
     user_info: {
       findFirst: vi.fn(),
       create: vi.fn(),
-      update: vi.fn(),
+      updateMany: vi.fn(),
     },
     user_role_info: {
       findMany: vi.fn().mockResolvedValue([]),
@@ -307,10 +308,10 @@ describe('AuthService', () => {
       expect(res.permissionKeys).toEqual(['system', 'system:user']);
       expect(res.permissionTree).toHaveLength(1);
       expect(res.permissionTree[0].children).toHaveLength(1);
-      expect(prisma.user_info.update).not.toHaveBeenCalled();
+      expect(prisma.user_info.updateMany).not.toHaveBeenCalled();
     });
 
-    it('upgrades legacy MD5 password to bcrypt on successful login', async () => {
+    it('upgrades legacy MD5 password to bcrypt on successful login with CAS guard', async () => {
       const legacyMd5 = createHash('md5').update('123456').digest('hex');
       prisma.user_info.findFirst.mockResolvedValue({
         id: 2,
@@ -322,7 +323,7 @@ describe('AuthService', () => {
         email: '',
         is_del: false,
       });
-      prisma.user_info.update.mockResolvedValue({ id: 2 });
+      prisma.user_info.updateMany.mockResolvedValue({ count: 1 });
 
       const res = await service.login({
         account: 'legacy',
@@ -330,12 +331,16 @@ describe('AuthService', () => {
       });
 
       expect(res.accessToken).toEqual(expect.any(String));
-      expect(prisma.user_info.update).toHaveBeenCalledTimes(1);
-      const updateArg = prisma.user_info.update.mock.calls[0][0] as {
-        where: { id: number };
+      expect(prisma.user_info.updateMany).toHaveBeenCalledTimes(1);
+      const updateArg = prisma.user_info.updateMany.mock.calls[0][0] as {
+        where: { id: number; is_del: boolean; password: string };
         data: { password: string };
       };
-      expect(updateArg.where).toEqual({ id: 2 });
+      expect(updateArg.where).toEqual({
+        id: 2,
+        is_del: false,
+        password: legacyMd5,
+      });
       expect(updateArg.data.password).toMatch(/^\$2[aby]\$/);
     });
 
@@ -351,13 +356,18 @@ describe('AuthService', () => {
         email: '',
         is_del: false,
       });
-      prisma.user_info.update.mockRejectedValue(new Error('db busy'));
+      prisma.user_info.updateMany.mockRejectedValue(new Error('db busy'));
 
       const res = await service.login({
         account: 'legacy',
         password: '123456',
       });
       expect(res.user.id).toBe(2);
+    });
+
+    it('normalizes case and diacritics identically in AccountLockService lock keys', () => {
+      expect(buildAccountLockKey('Äbc')).toBe(buildAccountLockKey('Abc'));
+      expect(buildAccountLockKey('  café  ')).toBe(buildAccountLockKey('CAFE'));
     });
 
     it('throws UnauthorizedException for missing user or wrong password', async () => {

@@ -146,6 +146,9 @@ pnpm build             # 产物在 dist/
 - `POST /auth/register`：用户注册（`bcryptjs` 哈希）
 - `POST /auth/login`：账号密码登录（支持历史加盐 MD5 自动升级为 bcrypt，返回 JWT 与权限树）
 - `GET /auth/me`：获取当前登录用户信息、角色与权限树（需 `Authorization: Bearer <token>`）
+- `PATCH /users/me`、`POST /users/me/avatar`、`POST /users/me/password`：当前登录用户个人资料更新、头像上传（魔数校验 + `StorageService`）与修改密码
+- `POST /users/password-reset/request`、`POST /users/password-reset/confirm`：找回密码申请与确认重置（`@Public()`，防账号枚举、36 位 SHA-256 摘要落库、30 分钟一次性消费 + `MailModule` `smtp`/`log`/`noop` 抽象）
+- `GET /admin/users`、`GET /admin/users/:id`、`POST /admin/users`、`PATCH /admin/users/:id`、`DELETE /admin/users/:id`、`POST /admin/users/avatar`、`GET /admin/users/:id/roles`、`PUT /admin/users/:id/roles`：管理端用户分页检索与 CRUD、头像上传及用户角色分配（需对应 `userInfo:*` / `userRoleInfo:saveRoleData` 权限）
 - `GET /classifications/tree`、`GET /classifications`、`GET /classifications/:id`：商品分类树、分页检索与详情（`@Public()`）
 - `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限，分类改名自动失效关联商品缓存）
 - `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，详情接入 Redis Cache-Aside 缓存、负缓存防穿透与 Singleflight 防击穿）
@@ -165,7 +168,7 @@ pnpm build             # 产物在 dist/
 
 | 原模块 | 新模块 | 状态 |
 |---|---|---|
-| `userInfoRouter` / `forgetAdminPasswordRouter` | `auth` + `user` | `auth` 已完成（`user` CRUD 与找回密码待迁移） |
+| `userInfoRouter` / `forgetAdminPasswordRouter` / `userRoleInfoRouter` | `auth` + `user` | 已完成（注册/登录/鉴权 + 自助资料/头像/改密 + 找回密码 `MailModule` + 管理端用户 CRUD 与角色分配） |
 | `productInfoRouter` / `productClassficationRouter` / `photoInfoRouter` | `product` | 已完成（CRUD、分类树、搜索分页、图片上传与统一响应拦截器） |
 | `categoryInfoRouter` / `postInfoRouter` / `postImgInfoRouter` | `post` | 待迁移 |
 | `commentInfoRouter` | `comment` | 待迁移 |
@@ -187,7 +190,9 @@ src/
 ├── cache/            # Redis / Memory / Noop 缓存抽象与商品详情 Cache-Aside 门面
 ├── queue/            # BullMQ / Memory / Noop 延时队列抽象与订单超时调度器
 ├── storage/          # 存储接口抽象、本地磁盘实现与 S3/MinIO 对象存储实现（STORAGE_DRIVER=s3|local）
-├── auth/             # 认证模块、JWT 策略与 RBAC Guard
+├── mail/             # 邮件发送抽象与 smtp/log/noop 三驱动（MAIL_DRIVER=smtp|log|noop）
+├── auth/             # 认证模块、JWT 策略、RBAC Guard 与共享账号并发锁
+├── user/             # 用户自助、找回密码、管理端用户 CRUD 与角色分配模块（Controller/Service/Repository）
 ├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
 ├── cart/             # 买家购物车模块（Controller/Service/Repository）
 ├── address/          # 买家收货地址模块（Controller/Service/Repository）

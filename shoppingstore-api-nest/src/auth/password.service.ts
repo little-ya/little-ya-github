@@ -1,7 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
+import {
+  BCRYPT_MAX_PASSWORD_UTF8_BYTES,
+  isWithinMaxUtf8Bytes,
+} from '../common/validators/max-utf8-bytes.validator.js';
 
 const BCRYPT_ROUNDS = 10;
 const BCRYPT_PREFIX_RE = /^\$2[aby]\$/;
@@ -21,6 +25,9 @@ export class PasswordService {
   }
 
   async hash(plain: string): Promise<string> {
+    if (!isWithinMaxUtf8Bytes(plain, BCRYPT_MAX_PASSWORD_UTF8_BYTES)) {
+      throw new BadRequestException('密码 UTF-8 字节长度不能超过 72 字节');
+    }
     return bcrypt.hash(plain, BCRYPT_ROUNDS);
   }
 
@@ -42,7 +49,12 @@ export class PasswordService {
         Buffer.from(candidate, 'utf8'),
         Buffer.from(stored.toLowerCase(), 'utf8'),
       );
-      return { valid, needsUpgrade: valid };
+      // 超过 bcrypt 72 UTF-8 字节的历史 MD5 密码不自动升级，避免静默截断弱化认证
+      return {
+        valid,
+        needsUpgrade:
+          valid && isWithinMaxUtf8Bytes(plain, BCRYPT_MAX_PASSWORD_UTF8_BYTES),
+      };
     }
 
     return { valid: false, needsUpgrade: false };
