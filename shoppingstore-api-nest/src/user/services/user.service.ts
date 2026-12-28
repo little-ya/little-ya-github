@@ -147,6 +147,15 @@ export class UserService implements OnModuleDestroy {
     }
 
     const newHash = await this.passwordService.hash(dto.new_password);
+    // 统一用真实新哈希反验旧密码，兜底防御历史超长密码 72 字节截断及 bcrypt NUL 字节等价等所有哈希等价情形
+    const { valid: oldStillMatchesNew } = await this.passwordService.verify(
+      dto.current_password,
+      newHash,
+    );
+    if (oldStillMatchesNew) {
+      throw new BadRequestException('新密码不能与当前密码相同');
+    }
+
     await this.userRepository.updatePasswordAndRevokeResetTokens(
       userId,
       user.password,
@@ -163,7 +172,7 @@ export class UserService implements OnModuleDestroy {
     return Promise.resolve({ accepted: true });
   }
 
-  /** 等待所有已入队的找回密码后台任务完成（用于优雅关闭与测试同步） */
+  /** 等待所有已入队的找回密码后台任务完成（用于测试同步或显式全量排空） */
   async flushPendingPasswordResetTasks(): Promise<void> {
     while (
       this.pendingResetTasks.size > 0 ||

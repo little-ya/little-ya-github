@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -6,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import bcrypt from 'bcryptjs';
 import type { AuthService } from '../../auth/auth.service.js';
 import { PasswordService } from '../../auth/password.service.js';
 import type { MailService } from '../../mail/mail.interface.js';
@@ -166,6 +168,75 @@ describe('UserService', () => {
       expect(calledUserId).toBe(10);
       expect(expectedHash).toBe(currentHash);
       expect(newHash).toMatch(/^\$2[aby]\$/);
+    });
+
+    it('rejects changing password when old password still verifies against newHash (legacy >72-byte MD5/bcrypt and NUL equivalence)', async () => {
+      const prefix72Bytes = '密'.repeat(24);
+      const legacy75Bytes = `${prefix72Bytes}码`;
+      const samePasswordError = new BadRequestException(
+        '新密码不能与当前密码相同',
+      );
+
+      // 场景 1：历史超长 MD5 密码尝试改为其前 72 字节
+      const legacyMd5 = createHash('md5').update(legacy75Bytes).digest('hex');
+      repository.findActiveWithPasswordById.mockResolvedValueOnce({
+        id: 10,
+        account: 'legacy_md5',
+        password: legacyMd5,
+      });
+      await expect(
+        service.changePassword(10, {
+          current_password: legacy75Bytes,
+          new_password: prefix72Bytes,
+        }),
+      ).rejects.toThrow(samePasswordError);
+
+      // 场景 2：历史超长 bcrypt 密码尝试改为其前 72 字节
+      const legacyBcrypt = await bcrypt.hash(legacy75Bytes, 4);
+      repository.findActiveWithPasswordById.mockResolvedValueOnce({
+        id: 10,
+        account: 'legacy_bcrypt',
+        password: legacyBcrypt,
+      });
+      await expect(
+        service.changePassword(10, {
+          current_password: legacy75Bytes,
+          new_password: prefix72Bytes,
+        }),
+      ).rejects.toThrow(samePasswordError);
+
+      // 场景 3：<= 72 字节密码与含 NUL 字节循环填充后的 bcrypt 等价密码
+      const shortBcrypt = await bcrypt.hash('abc123', 4);
+      repository.findActiveWithPasswordById.mockResolvedValueOnce({
+        id: 10,
+        account: 'short_bcrypt',
+        password: shortBcrypt,
+      });
+      await expect(
+        service.changePassword(10, {
+          current_password: 'abc123',
+          new_password: 'abc123\0abc123',
+        }),
+      ).rejects.toThrow(samePasswordError);
+      expect(
+        repository.updatePasswordAndRevokeResetTokens,
+      ).not.toHaveBeenCalled();
+
+      // 场景 4：改为真正不同的新密码应正常通过
+      repository.findActiveWithPasswordById.mockResolvedValueOnce({
+        id: 10,
+        account: 'legacy_md5',
+        password: legacyMd5,
+      });
+      repository.updatePasswordAndRevokeResetTokens.mockResolvedValueOnce(
+        undefined,
+      );
+      await expect(
+        service.changePassword(10, {
+          current_password: legacy75Bytes,
+          new_password: 'BrandNewPass123!',
+        }),
+      ).resolves.toEqual({ updated: true });
     });
   });
 
