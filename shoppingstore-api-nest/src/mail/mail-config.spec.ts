@@ -68,29 +68,28 @@ describe('readMailConfig', () => {
       ),
     ).toThrow('PASSWORD_RESET_URL_BASE is required');
 
-    expect(() =>
-      readMailConfig(
-        createConfig({
-          MAIL_DRIVER: 'smtp',
-          SMTP_HOST: 'smtp.example.com',
-          SMTP_FROM: 'no-reply@example.com',
-          PASSWORD_RESET_URL_BASE: 'http://127.0.0.1:5173/reset-password',
-        }),
-        'production',
-      ),
-    ).toThrow('must not point to a loopback address');
-
-    expect(() =>
-      readMailConfig(
-        createConfig({
-          MAIL_DRIVER: 'smtp',
-          SMTP_HOST: 'smtp.example.com',
-          SMTP_FROM: 'no-reply@example.com',
-          PASSWORD_RESET_URL_BASE: 'http://localhost:5173/reset-password',
-        }),
-        'production',
-      ),
-    ).toThrow('must not point to a loopback address');
+    for (const loopbackUrl of [
+      'http://127.0.0.1:5173/reset-password',
+      'http://localhost:5173/reset-password',
+      'https://localhost./reset',
+      'https://app.localhost/reset',
+      'https://[::]/reset',
+      'https://[::1]/reset',
+      'https://[::ffff:127.0.0.1]/reset',
+      'https://[::ffff:0.0.0.0]/reset',
+    ]) {
+      expect(() =>
+        readMailConfig(
+          createConfig({
+            MAIL_DRIVER: 'smtp',
+            SMTP_HOST: 'smtp.example.com',
+            SMTP_FROM: 'no-reply@example.com',
+            PASSWORD_RESET_URL_BASE: loopbackUrl,
+          }),
+          'production',
+        ),
+      ).toThrow('must not point to a loopback address');
+    }
   });
 
   it('rejects invalid driver, smtp settings, reset URL, and TTL bounds', () => {

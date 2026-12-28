@@ -204,6 +204,12 @@ describe('Auth & RBAC (e2e)', () => {
       .send({ account: 'validuser', password: '      ' })
       .expect(400);
 
+    // 25 个中文字符为 75 UTF-8 字节，超过 bcrypt 72 字节上限必须被拒绝
+    await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ account: 'validuser', password: '密'.repeat(25) })
+      .expect(400);
+
     await request(app.getHttpServer())
       .post('/auth/register')
       .send({

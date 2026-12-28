@@ -58,15 +58,25 @@ function parseBooleanFlag(
 }
 
 function isLoopbackHost(hostname: string): boolean {
-  const bare =
+  const bare = (
     hostname.startsWith('[') && hostname.endsWith(']')
-      ? hostname.slice(1, -1).toLowerCase()
-      : hostname.toLowerCase();
+      ? hostname.slice(1, -1)
+      : hostname
+  )
+    .toLowerCase()
+    .replace(/\.+$/, '');
+
   return (
     bare === 'localhost' ||
+    bare.endsWith('.localhost') ||
     bare === '::1' ||
+    bare === '::' ||
     bare === '0.0.0.0' ||
-    /^127(?:\.\d{1,3}){3}$/.test(bare)
+    bare === '::ffff:0:0' ||
+    bare === '::ffff:0.0.0.0' ||
+    /^127(?:\.\d{1,3}){3}$/.test(bare) ||
+    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare) ||
+    /^::ffff:127(?:\.\d{1,3}){3}$/.test(bare)
   );
 }
 

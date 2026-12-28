@@ -8,6 +8,10 @@ import {
   MinLength,
 } from 'class-validator';
 import { trimString } from '../../common/utils/normalize-query.js';
+import {
+  BCRYPT_MAX_PASSWORD_UTF8_BYTES,
+  MaxUtf8Bytes,
+} from '../../common/validators/max-utf8-bytes.validator.js';
 
 export class ConfirmPasswordResetDto {
   @ApiProperty({
@@ -32,6 +36,9 @@ export class ConfirmPasswordResetDto {
   @IsString()
   @MinLength(6)
   @MaxLength(64)
+  @MaxUtf8Bytes(BCRYPT_MAX_PASSWORD_UTF8_BYTES, {
+    message: '新密码 UTF-8 字节长度不能超过 72 字节',
+  })
   @Matches(/\S/, { message: '新密码不能全为空白字符' })
   new_password!: string;
 }

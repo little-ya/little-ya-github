@@ -45,38 +45,77 @@ export class AccountLockService {
   constructor(private readonly prisma: PrismaService) {}
 
   async withAccountLock<T>(account: string, fn: () => Promise<T>): Promise<T> {
-    const normalizedAccount = normalizeAccountForLock(account);
-    return this.withProcessAccountLock(normalizedAccount, () =>
-      this.withAdvisoryLock(normalizedAccount, fn),
+    const trimmedAccount = account.trim();
+    const processKey = normalizeAccountForLock(trimmedAccount);
+    return this.withProcessAccountLock(processKey, () =>
+      this.withAdvisoryLock(trimmedAccount, fn),
     );
   }
 
   private async withAdvisoryLock<T>(
-    account: string,
+    trimmedAccount: string,
     fn: () => Promise<T>,
   ): Promise<T> {
-    const lockKey = buildAccountLockKey(account);
+    const fallbackLogKey = buildAccountLockKey(trimmedAccount);
 
     try {
       return await this.prisma.$transaction(
         async (lockTx) => {
+          // 使用 MySQL 自身 utf8mb4_general_ci 排序权重（WEIGHT_STRING）计算锁键并同时返回，
+          // 确保 GET_LOCK、RELEASE_LOCK 与告警日志使用完全一致的锁名
           const lockRows = await lockTx.$queryRaw<
-            Array<{ locked: number | bigint | null }>
+            Array<{
+              locked: number | bigint | null;
+              lockKey?: string | null;
+            }>
           >`
-            SELECT GET_LOCK(${lockKey}, ${ACCOUNT_LOCK_TIMEOUT_SECONDS}) AS locked
+            SELECT
+              GET_LOCK(
+                CONCAT(
+                  'auth:reg:',
+                  LEFT(
+                    SHA2(
+                      WEIGHT_STRING(
+                        CAST(${trimmedAccount} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
+                      ),
+                      256
+                    ),
+                    32
+                  )
+                ),
+                ${ACCOUNT_LOCK_TIMEOUT_SECONDS}
+              ) AS locked,
+              CONCAT(
+                'auth:reg:',
+                LEFT(
+                  SHA2(
+                    WEIGHT_STRING(
+                      CAST(${trimmedAccount} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
+                    ),
+                    256
+                  ),
+                  32
+                )
+              ) AS lockKey
           `;
           if (Number(lockRows[0]?.locked) !== 1) {
             throw new ConflictException('账号操作请求处理中，请稍后重试');
           }
 
+          const resolvedLockKey =
+            typeof lockRows[0]?.lockKey === 'string' &&
+            lockRows[0].lockKey.length > 0
+              ? lockRows[0].lockKey
+              : fallbackLogKey;
+
           try {
             return await fn();
           } finally {
             try {
-              await lockTx.$queryRaw`SELECT RELEASE_LOCK(${lockKey})`;
+              await lockTx.$queryRaw`SELECT RELEASE_LOCK(${resolvedLockKey})`;
             } catch (releaseError) {
               this.logger.warn(
-                `Failed to release account lock ${lockKey}: ${
+                `Failed to release account lock ${resolvedLockKey}: ${
                   releaseError instanceof Error
                     ? releaseError.message
                     : String(releaseError)

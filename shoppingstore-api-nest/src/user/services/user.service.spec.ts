@@ -170,6 +170,47 @@ describe('UserService', () => {
   });
 
   describe('password reset', () => {
+    it('returns uniform accepted:true immediately without waiting for slow SMTP delivery', async () => {
+      repository.findActiveForPasswordResetByAccount.mockResolvedValue({
+        id: 10,
+        account: 'alice',
+        nick_name: 'Alice',
+        email: 'alice@example.com',
+      });
+      repository.issuePasswordResetToken.mockResolvedValue({ id: 88 });
+
+      let releaseMail!: () => void;
+      mailService.send.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseMail = resolve;
+          }),
+      );
+
+      // 即使邮件发送被挂起，requestPasswordReset 也必须立即返回 200 accepted:true，不暴露耗时差
+      const res = await service.requestPasswordReset({ account: 'alice' });
+      expect(res).toEqual({ accepted: true });
+
+      // 等待后台派发推进到 mailService.send，再放行并排空
+      while (mailService.send.mock.calls.length === 0) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      releaseMail();
+      await service.flushPendingPasswordResetTasks();
+      expect(mailService.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops queued reset dispatches and refuses new enqueues once onModuleDestroy begins', async () => {
+      await service.onModuleDestroy();
+      await expect(
+        service.requestPasswordReset({ account: 'alice' }),
+      ).resolves.toEqual({ accepted: true });
+      await service.flushPendingPasswordResetTasks();
+      expect(
+        repository.findActiveForPasswordResetByAccount,
+      ).not.toHaveBeenCalled();
+    });
+
     it('returns uniform accepted:true without sending mail when user is missing or has invalid email', async () => {
       repository.findActiveForPasswordResetByAccount.mockResolvedValueOnce(
         null,
@@ -188,6 +229,7 @@ describe('UserService', () => {
         service.requestPasswordReset({ account: 'no_email' }),
       ).resolves.toEqual({ accepted: true });
 
+      await service.flushPendingPasswordResetTasks();
       expect(repository.issuePasswordResetToken).not.toHaveBeenCalled();
       expect(mailService.send).not.toHaveBeenCalled();
     });
@@ -204,6 +246,7 @@ describe('UserService', () => {
 
       const res = await service.requestPasswordReset({ account: 'alice' });
       expect(res).toEqual({ accepted: true });
+      await service.flushPendingPasswordResetTasks();
 
       const [, expectedEmail, storedHash] = repository.issuePasswordResetToken
         .mock.calls[0] as [number, string, string];
@@ -221,13 +264,14 @@ describe('UserService', () => {
       const rawToken = tokenMatch![1];
       expect(hashPasswordResetToken(rawToken)).toBe(storedHash);
 
-      // 模拟发信失败：自动补偿作废令牌，且对外统一返回 accepted:true 防账号枚举
+      // 模拟发信失败：后台自动补偿作废令牌，且对外统一返回 accepted:true 防账号枚举
       mailService.send.mockRejectedValueOnce(new Error('smtp down'));
       repository.revokePasswordResetTokenById.mockResolvedValueOnce(undefined);
 
       await expect(
         service.requestPasswordReset({ account: 'alice' }),
       ).resolves.toEqual({ accepted: true });
+      await service.flushPendingPasswordResetTasks();
       expect(repository.revokePasswordResetTokenById).toHaveBeenCalledWith(77);
     });
 

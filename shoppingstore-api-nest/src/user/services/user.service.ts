@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  type OnModuleDestroy,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -61,11 +62,19 @@ export function hashPasswordResetToken(rawToken: string): string {
     .slice(0, RESET_TOKEN_HASH_LENGTH);
 }
 
+const MAX_CONCURRENT_RESET_DISPATCH = 4;
+const MAX_QUEUED_RESET_DISPATCH = 200;
+const PASSWORD_RESET_SHUTDOWN_TIMEOUT_MS = 5_000;
+
 @Injectable()
-export class UserService {
+export class UserService implements OnModuleDestroy {
   private readonly logger = new Logger(UserService.name);
   private readonly passwordResetUrlBase: string;
   private readonly passwordResetTtlMs: number;
+  private readonly pendingResetTasks = new Set<Promise<void>>();
+  private readonly resetDispatchQueue: Array<() => Promise<void>> = [];
+  private activeResetDispatches = 0;
+  private isShuttingDown = false;
 
   constructor(
     private readonly userRepository: UserRepository,
@@ -146,19 +155,116 @@ export class UserService {
     return { updated: true };
   }
 
-  async requestPasswordReset(
+  requestPasswordReset(
     dto: RequestPasswordResetDto,
   ): Promise<PasswordResetRequestedResponseDto> {
-    const user = await this.userRepository.findActiveForPasswordResetByAccount(
-      dto.account,
-    );
+    // 统一异步受理并立即返回 200，消除有效/无效账号之间因 DB 写入与 SMTP 握手导致的响应耗时差异
+    this.enqueuePasswordResetDispatch(dto.account);
+    return Promise.resolve({ accepted: true });
+  }
+
+  /** 等待所有已入队的找回密码后台任务完成（用于优雅关闭与测试同步） */
+  async flushPendingPasswordResetTasks(): Promise<void> {
+    while (
+      this.pendingResetTasks.size > 0 ||
+      this.resetDispatchQueue.length > 0
+    ) {
+      if (this.pendingResetTasks.size > 0) {
+        await Promise.allSettled(this.pendingResetTasks);
+      } else {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.isShuttingDown = true;
+    const dropped = this.resetDispatchQueue.length;
+    this.resetDispatchQueue.length = 0;
+    if (dropped > 0) {
+      this.logger.warn(
+        `服务关闭中，已丢弃 ${dropped} 条未开始的找回密码派发任务`,
+      );
+    }
+
+    if (this.pendingResetTasks.size === 0) {
+      return;
+    }
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(this.pendingResetTasks),
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(
+            resolve,
+            PASSWORD_RESET_SHUTDOWN_TIMEOUT_MS,
+          );
+          timeoutHandle.unref();
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+    }
+  }
+
+  private enqueuePasswordResetDispatch(account: string): void {
+    if (this.isShuttingDown) {
+      this.logger.warn('服务正在关闭，跳过新的找回密码异步派发请求');
+      return;
+    }
+
+    if (this.resetDispatchQueue.length >= MAX_QUEUED_RESET_DISPATCH) {
+      this.logger.warn(
+        `找回密码异步队列已满（${MAX_QUEUED_RESET_DISPATCH}），丢弃本次派发请求`,
+      );
+      return;
+    }
+
+    const job = () => this.executePasswordResetDispatch(account);
+    if (this.activeResetDispatches < MAX_CONCURRENT_RESET_DISPATCH) {
+      this.startResetDispatch(job);
+    } else {
+      this.resetDispatchQueue.push(job);
+    }
+  }
+
+  private startResetDispatch(job: () => Promise<void>): void {
+    this.activeResetDispatches += 1;
+    const task = Promise.resolve()
+      .then(() => job())
+      .catch((error: unknown) => {
+        this.logger.error(
+          `找回密码后台处理异常: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      })
+      .finally(() => {
+        this.pendingResetTasks.delete(task);
+        this.activeResetDispatches -= 1;
+        if (!this.isShuttingDown) {
+          const nextJob = this.resetDispatchQueue.shift();
+          if (nextJob) {
+            this.startResetDispatch(nextJob);
+          }
+        }
+      });
+    this.pendingResetTasks.add(task);
+  }
+
+  private async executePasswordResetDispatch(account: string): Promise<void> {
+    const user =
+      await this.userRepository.findActiveForPasswordResetByAccount(account);
     if (!user) {
-      return { accepted: true };
+      return;
     }
 
     const email = user.email.trim();
     if (!email || !isEmail(email)) {
-      return { accepted: true };
+      return;
     }
 
     const rawToken = randomBytes(32).toString('base64url');
@@ -169,7 +275,7 @@ export class UserService {
       tokenHash,
     );
     if (!issued) {
-      return { accepted: true };
+      return;
     }
 
     const resetLink = `${this.passwordResetUrlBase}?token=${encodeURIComponent(rawToken)}`;
@@ -201,15 +307,12 @@ export class UserService {
           }`,
         );
       }
-      // 保留补偿清理与内部告警，对外统一返回 200 accepted:true 以避免 SMTP 故障泄露账号存在性
       this.logger.error(
         `发送密码重置邮件失败 (userId=${user.id}): ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
     }
-
-    return { accepted: true };
   }
 
   async confirmPasswordReset(

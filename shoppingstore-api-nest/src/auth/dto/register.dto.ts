@@ -9,6 +9,10 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import {
+  BCRYPT_MAX_PASSWORD_UTF8_BYTES,
+  MaxUtf8Bytes,
+} from '../../common/validators/max-utf8-bytes.validator.js';
 import { trimString } from './transforms.js';
 
 export class RegisterDto {
@@ -34,6 +38,9 @@ export class RegisterDto {
   @IsString()
   @MinLength(6)
   @MaxLength(64)
+  @MaxUtf8Bytes(BCRYPT_MAX_PASSWORD_UTF8_BYTES, {
+    message: '密码 UTF-8 字节长度不能超过 72 字节',
+  })
   @Matches(/\S/, { message: '密码不能全为空白字符' })
   password!: string;
 

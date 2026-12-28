@@ -207,16 +207,18 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
     return operator.id;
   }
 
-  it('serializes concurrent AuthService.register and UserService.createAdminUser on the same account (case and diacritic insensitive)', async () => {
-    const baseAccount = `abc_race_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-    const upperVariant = baseAccount.replace('abc_race', 'Abc_Race');
-    const diacriticVariant = baseAccount.replace('abc_race', 'Äbc_race');
+  it('serializes concurrent AuthService.register and UserService.createAdminUser on MySQL collation-equivalent accounts (mäs/maß/MAS/mas)', async () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+    const baseAccount = `mas_${suffix}`;
+    const eszettVariant = `maß_${suffix}`;
+    const diacriticVariant = `mäs_${suffix}`;
+    const upperVariant = `MAS_${suffix}`;
     const operatorId = await createOperatorWithRoleAssignPermission('race');
 
     const results = await Promise.allSettled([
       authService.register({ account: baseAccount, password: 'Password1!' }),
       userService.createAdminUser(
-        { account: upperVariant, password: 'Password2!', role_ids: [] },
+        { account: eszettVariant, password: 'Password2!', role_ids: [] },
         operatorId,
       ),
       authService.register({
@@ -224,7 +226,7 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
         password: 'Password3!',
       }),
       userService.createAdminUser(
-        { account: baseAccount, password: 'Password4!', role_ids: [] },
+        { account: upperVariant, password: 'Password4!', role_ids: [] },
         operatorId,
       ),
     ]);
@@ -261,6 +263,7 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
 
     const mailCountBefore = sentMails.length;
     await userService.requestPasswordReset({ account });
+    await userService.flushPendingPasswordResetTasks();
     expect(sentMails.length).toBe(mailCountBefore + 1);
     const rawToken = sentMails[sentMails.length - 1].text.match(
       /\?token=([A-Za-z0-9_-]+)/,

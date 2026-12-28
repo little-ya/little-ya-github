@@ -14,6 +14,7 @@ import {
   STORAGE_SERVICE,
   type StorageSaveInput,
 } from '../src/storage/storage.interface.js';
+import { UserService } from '../src/user/services/user.service.js';
 
 interface UserRow {
   id: number;
@@ -853,6 +854,16 @@ describe('User Module (e2e)', () => {
       })
       .expect(400);
 
+    // 超过 bcrypt 72 UTF-8 字节（25 个中文=75 字节）的新密码必须返回 400
+    await request(app.getHttpServer())
+      .post('/users/me/password')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({
+        current_password: 'Buyer123!',
+        new_password: '密'.repeat(25),
+      })
+      .expect(400);
+
     // 正常改密后新密码可登录、旧密码失效
     await request(app.getHttpServer())
       .post('/users/me/password')
@@ -875,6 +886,8 @@ describe('User Module (e2e)', () => {
   });
 
   it('completes password reset flow with anti-enumeration, single-use token, and expiration check', async () => {
+    const userService = app.get(UserService);
+
     // 账号不存在或无邮箱均统一返回 200 accepted:true 且不发邮件
     const ghostRes = await request(app.getHttpServer())
       .post('/users/password-reset/request')
@@ -887,6 +900,7 @@ describe('User Module (e2e)', () => {
       .send({ account: 'no_email_user' })
       .expect(200);
     expect(noEmailRes.body.data).toEqual({ accepted: true });
+    await userService.flushPendingPasswordResetTasks();
     expect(sentMails).toHaveLength(0);
 
     // 有效账号发信且数据库仅存 36 位摘要，不存明文令牌
@@ -894,6 +908,7 @@ describe('User Module (e2e)', () => {
       .post('/users/password-reset/request')
       .send({ account: 'buyer' })
       .expect(200);
+    await userService.flushPendingPasswordResetTasks();
     expect(sentMails).toHaveLength(1);
     const match = sentMails[0].text.match(/\?token=([A-Za-z0-9_-]+)/);
     expect(match).not.toBeNull();
@@ -901,6 +916,12 @@ describe('User Module (e2e)', () => {
     expect(forgetTokens).toHaveLength(1);
     expect(forgetTokens[0].random_temp).not.toBe(rawToken);
     expect(forgetTokens[0].random_temp).toHaveLength(36);
+
+    // 超过 72 UTF-8 字节的新密码必须被拒绝，且不消耗重置令牌
+    await request(app.getHttpServer())
+      .post('/users/password-reset/confirm')
+      .send({ token: rawToken, new_password: '密'.repeat(25) })
+      .expect(400);
 
     // 确认重置成功
     const confirmRes = await request(app.getHttpServer())
@@ -926,6 +947,7 @@ describe('User Module (e2e)', () => {
       .post('/users/password-reset/request')
       .send({ account: 'buyer' })
       .expect(200);
+    await userService.flushPendingPasswordResetTasks();
     const tokenBeforeEmailChange = sentMails[sentMails.length - 1].text.match(
       /\?token=([A-Za-z0-9_-]+)/,
     )![1];
@@ -944,12 +966,14 @@ describe('User Module (e2e)', () => {
       .post('/users/password-reset/request')
       .send({ account: 'legacy_long_account_'.repeat(5) })
       .expect(200);
+    await userService.flushPendingPasswordResetTasks();
 
     // 过期令牌必须被拒绝
     await request(app.getHttpServer())
       .post('/users/password-reset/request')
       .send({ account: 'buyer' })
       .expect(200);
+    await userService.flushPendingPasswordResetTasks();
     const expiredRawToken = sentMails[sentMails.length - 1].text.match(
       /\?token=([A-Za-z0-9_-]+)/,
     )![1];
