@@ -138,18 +138,29 @@ describe('Auth & RBAC (e2e)', () => {
             return created;
           },
         ),
-        update: vi.fn(
+        updateMany: vi.fn(
           async ({
             where,
             data,
           }: {
-            where: { id: number };
+            where: { id?: number; is_del?: boolean; password?: string };
             data: Partial<StoredUser>;
           }) => {
-            const target = users.find((u) => u.id === where.id);
-            if (!target) throw new Error('User not found');
-            Object.assign(target, data);
-            return target;
+            let count = 0;
+            for (const target of users) {
+              if (where.id !== undefined && target.id !== where.id) continue;
+              if (where.is_del !== undefined && target.is_del !== where.is_del)
+                continue;
+              if (
+                where.password !== undefined &&
+                target.password !== where.password
+              ) {
+                continue;
+              }
+              Object.assign(target, data);
+              count += 1;
+            }
+            return { count };
           },
         ),
       },

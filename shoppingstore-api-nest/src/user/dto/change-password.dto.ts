@@ -10,12 +10,12 @@ import {
 export class ChangePasswordDto {
   @ApiProperty({
     example: 'OldSecret123',
-    maxLength: 64,
-    description: '当前登录密码（兼容历史 MD5 与 bcrypt）',
+    maxLength: 128,
+    description: '当前登录密码（兼容历史 MD5、bcrypt 与 128 字符历史凭据）',
   })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(64)
+  @MaxLength(128)
   current_password!: string;
 
   @ApiProperty({

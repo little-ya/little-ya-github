@@ -156,8 +156,13 @@ export class AuthService {
     if (needsUpgrade) {
       try {
         const upgradedHash = await this.passwordService.hash(dto.password);
-        await this.prisma.user_info.update({
-          where: { id: user.id },
+        // CAS 校验原密码哈希未变且账号仍有效，避免并发改密/重置密码被延迟回写的旧密码哈希覆盖
+        await this.prisma.user_info.updateMany({
+          where: {
+            id: user.id,
+            is_del: false,
+            password: user.password,
+          },
           data: { password: upgradedHash },
         });
       } catch (error) {

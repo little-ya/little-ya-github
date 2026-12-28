@@ -52,10 +52,45 @@ describe('readMailConfig', () => {
     });
   });
 
-  it('forbids MAIL_DRIVER=log in production', () => {
+  it('forbids MAIL_DRIVER=log in production and requires non-loopback PASSWORD_RESET_URL_BASE for prod smtp', () => {
     expect(() =>
       readMailConfig(createConfig({ MAIL_DRIVER: 'log' }), 'production'),
     ).toThrow('MAIL_DRIVER=log is forbidden in production');
+
+    expect(() =>
+      readMailConfig(
+        createConfig({
+          MAIL_DRIVER: 'smtp',
+          SMTP_HOST: 'smtp.example.com',
+          SMTP_FROM: 'no-reply@example.com',
+        }),
+        'production',
+      ),
+    ).toThrow('PASSWORD_RESET_URL_BASE is required');
+
+    expect(() =>
+      readMailConfig(
+        createConfig({
+          MAIL_DRIVER: 'smtp',
+          SMTP_HOST: 'smtp.example.com',
+          SMTP_FROM: 'no-reply@example.com',
+          PASSWORD_RESET_URL_BASE: 'http://127.0.0.1:5173/reset-password',
+        }),
+        'production',
+      ),
+    ).toThrow('must not point to a loopback address');
+
+    expect(() =>
+      readMailConfig(
+        createConfig({
+          MAIL_DRIVER: 'smtp',
+          SMTP_HOST: 'smtp.example.com',
+          SMTP_FROM: 'no-reply@example.com',
+          PASSWORD_RESET_URL_BASE: 'http://localhost:5173/reset-password',
+        }),
+        'production',
+      ),
+    ).toThrow('must not point to a loopback address');
   });
 
   it('rejects invalid driver, smtp settings, reset URL, and TTL bounds', () => {

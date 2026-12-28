@@ -13,6 +13,7 @@ import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
+  ApiConflictResponse,
   ApiConsumes,
   ApiOkResponse,
   ApiOperation,
@@ -105,6 +106,10 @@ export class UserController {
   @ApiOkResponse({ type: PasswordUpdatedResponseDto })
   @ApiBadRequestResponse({
     description: '当前密码错误、新旧密码相同或参数校验失败',
+    type: ApiErrorResponseDto,
+  })
+  @ApiConflictResponse({
+    description: '密码已被并发修改或重置，请重试',
     type: ApiErrorResponseDto,
   })
   @ApiUnauthorizedResponse({

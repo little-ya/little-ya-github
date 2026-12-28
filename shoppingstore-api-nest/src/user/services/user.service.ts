@@ -140,6 +140,7 @@ export class UserService {
     const newHash = await this.passwordService.hash(dto.new_password);
     await this.userRepository.updatePasswordAndRevokeResetTokens(
       userId,
+      user.password,
       newHash,
     );
     return { updated: true };
@@ -164,6 +165,7 @@ export class UserService {
     const tokenHash = hashPasswordResetToken(rawToken);
     const issued = await this.userRepository.issuePasswordResetToken(
       user.id,
+      email,
       tokenHash,
     );
     if (!issued) {
@@ -189,10 +191,7 @@ export class UserService {
       });
     } catch (error) {
       try {
-        await this.userRepository.revokePasswordResetTokenById(
-          issued.id,
-          user.id,
-        );
+        await this.userRepository.revokePasswordResetTokenById(issued.id);
       } catch (cleanupError) {
         this.logger.warn(
           `发送重置邮件失败后作废令牌失败 (tokenId=${issued.id}): ${
@@ -202,12 +201,12 @@ export class UserService {
           }`,
         );
       }
+      // 保留补偿清理与内部告警，对外统一返回 200 accepted:true 以避免 SMTP 故障泄露账号存在性
       this.logger.error(
         `发送密码重置邮件失败 (userId=${user.id}): ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      throw error;
     }
 
     return { accepted: true };

@@ -8,8 +8,17 @@ const ACCOUNT_LOCK_TX_TIMEOUT_MS = 10_000;
 // 限制同时占用锁会话的并发数，确保连接池始终保留空闲连接给自动提交读写
 const MAX_CONCURRENT_ACCOUNT_LOCKS = 4;
 
+export function normalizeAccountForLock(account: string): string {
+  // 对齐 MySQL utf8mb4_general_ci 大小写与常见拉丁变音符不敏感比较（如 'Äbc' 与 'Abc'）
+  return account
+    .trim()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
 export function buildAccountLockKey(account: string): string {
-  const normalized = account.trim().toLowerCase();
+  const normalized = normalizeAccountForLock(account);
   const digest = createHash('sha256')
     .update(normalized)
     .digest('hex')
@@ -36,8 +45,7 @@ export class AccountLockService {
   constructor(private readonly prisma: PrismaService) {}
 
   async withAccountLock<T>(account: string, fn: () => Promise<T>): Promise<T> {
-    // 对齐 MySQL utf8mb4_general_ci 大小写不敏感比较，防止 'Alice' 与 'alice' 并发走不同锁键
-    const normalizedAccount = account.trim().toLowerCase();
+    const normalizedAccount = normalizeAccountForLock(account);
     return this.withProcessAccountLock(normalizedAccount, () =>
       this.withAdvisoryLock(normalizedAccount, fn),
     );

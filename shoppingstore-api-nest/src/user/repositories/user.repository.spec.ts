@@ -292,4 +292,80 @@ describe('UserRepository', () => {
     ).rejects.toThrow(BadRequestException);
     expect(prisma.user_info.updateMany).not.toHaveBeenCalled();
   });
+
+  it('throws ConflictException when password CAS fails in updatePasswordAndRevokeResetTokens', async () => {
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 10 }]);
+    prisma.user_info.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(
+      repository.updatePasswordAndRevokeResetTokens(
+        10,
+        '$2b$10$stalehash',
+        '$2b$10$newhash',
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.forget_admin_password.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('revokes active reset tokens when email changes in updateSelfProfile', async () => {
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 10 }]);
+    prisma.user_info.findFirst
+      .mockResolvedValueOnce({ email: 'old@example.com' })
+      .mockResolvedValueOnce({
+        id: 10,
+        account: 'alice',
+        nick_name: 'Alice',
+        avatar: '',
+        telephone: '',
+        email: 'new@example.com',
+      });
+    prisma.user_info.updateMany.mockResolvedValueOnce({ count: 1 });
+    prisma.forget_admin_password.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    const updated = await repository.updateSelfProfile(10, {
+      email: 'new@example.com',
+    });
+
+    expect(updated.email).toBe('new@example.com');
+    expect(prisma.forget_admin_password.updateMany).toHaveBeenCalledWith({
+      where: { admin_id: 10, is_del: false },
+      data: { is_del: true, deleted_by: 10 },
+    });
+  });
+
+  it('re-checks email under lock in issuePasswordResetToken and leaves anonymous audit fields null', async () => {
+    // 邮箱已被并发换绑时返回 null 不签发
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 10 }]);
+    prisma.user_info.findFirst.mockResolvedValueOnce({
+      email: 'changed@example.com',
+    });
+    await expect(
+      repository.issuePasswordResetToken(10, 'old@example.com', 'a'.repeat(36)),
+    ).resolves.toBeNull();
+    expect(prisma.forget_admin_password.create).not.toHaveBeenCalled();
+
+    // 邮箱匹配时签发，且匿名操作人 created_by / deleted_by 均为 null
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 10 }]);
+    prisma.user_info.findFirst.mockResolvedValueOnce({
+      email: 'old@example.com',
+    });
+    prisma.forget_admin_password.updateMany.mockResolvedValueOnce({ count: 0 });
+    prisma.forget_admin_password.create.mockResolvedValueOnce({ id: 55 });
+
+    await expect(
+      repository.issuePasswordResetToken(10, 'old@example.com', 'a'.repeat(36)),
+    ).resolves.toEqual({ id: 55 });
+    expect(prisma.forget_admin_password.updateMany).toHaveBeenCalledWith({
+      where: { admin_id: 10, is_del: false },
+      data: { is_del: true, deleted_by: null },
+    });
+    expect(prisma.forget_admin_password.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          admin_id: 10,
+          created_by: null,
+        }),
+      }),
+    );
+  });
 });

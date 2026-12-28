@@ -259,6 +259,7 @@ describe('User Module (e2e)', () => {
         id?: number | { not?: number };
         account?: string | { contains?: string };
         telephone?: string | { contains?: string };
+        password?: string;
         is_del?: boolean;
       },
     ) => {
@@ -271,6 +272,9 @@ describe('User Module (e2e)', () => {
         }
       }
       if (where.is_del !== undefined && row.is_del !== where.is_del) {
+        return false;
+      }
+      if (where.password !== undefined && row.password !== where.password) {
         return false;
       }
       if (where.account !== undefined) {
@@ -917,12 +921,36 @@ describe('User Module (e2e)', () => {
       .send({ account: 'buyer', password: 'ResetPass789!' })
       .expect(200);
 
+    // 换绑邮箱后，原邮箱收到的重置令牌应立即失效
+    await request(app.getHttpServer())
+      .post('/users/password-reset/request')
+      .send({ account: 'buyer' })
+      .expect(200);
+    const tokenBeforeEmailChange = sentMails[sentMails.length - 1].text.match(
+      /\?token=([A-Za-z0-9_-]+)/,
+    )![1];
+    await request(app.getHttpServer())
+      .patch('/users/me')
+      .set('Authorization', `Bearer ${buyerToken}`)
+      .send({ email: 'buyer-new@example.com' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post('/users/password-reset/confirm')
+      .send({ token: tokenBeforeEmailChange, new_password: 'StaleEmailPass1!' })
+      .expect(400);
+
+    // 历史超长账号（>50 <=255）找回密码请求不应被 DTO 截断为 400
+    await request(app.getHttpServer())
+      .post('/users/password-reset/request')
+      .send({ account: 'legacy_long_account_'.repeat(5) })
+      .expect(200);
+
     // 过期令牌必须被拒绝
     await request(app.getHttpServer())
       .post('/users/password-reset/request')
       .send({ account: 'buyer' })
       .expect(200);
-    const expiredRawToken = sentMails[1].text.match(
+    const expiredRawToken = sentMails[sentMails.length - 1].text.match(
       /\?token=([A-Za-z0-9_-]+)/,
     )![1];
     forgetTokens[forgetTokens.length - 1].create_at = new Date(

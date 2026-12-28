@@ -57,7 +57,24 @@ function parseBooleanFlag(
   throw new Error(`${envName} must be "true" or "false"`);
 }
 
-function parseHttpBaseUrl(raw: string, envName: string): string {
+function isLoopbackHost(hostname: string): boolean {
+  const bare =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1).toLowerCase()
+      : hostname.toLowerCase();
+  return (
+    bare === 'localhost' ||
+    bare === '::1' ||
+    bare === '0.0.0.0' ||
+    /^127(?:\.\d{1,3}){3}$/.test(bare)
+  );
+}
+
+function parseHttpBaseUrl(
+  raw: string,
+  envName: string,
+  forbidLoopback = false,
+): string {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -70,6 +87,11 @@ function parseHttpBaseUrl(raw: string, envName: string): string {
   }
   if (!parsed.hostname) {
     throw new Error(`${envName} must include a hostname`);
+  }
+  if (forbidLoopback && isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `${envName} must not point to a loopback address when MAIL_DRIVER=smtp in production`,
+    );
   }
   if (parsed.username || parsed.password) {
     throw new Error(`${envName} must not embed credentials`);
@@ -165,12 +187,21 @@ export function readMailConfig(
     driver = 'log';
   }
 
+  const explicitResetUrlBase = config
+    .get<string>('PASSWORD_RESET_URL_BASE')
+    ?.trim();
+  const isProdSmtp = nodeEnv === 'production' && driver === 'smtp';
+  if (isProdSmtp && !explicitResetUrlBase) {
+    throw new Error(
+      'PASSWORD_RESET_URL_BASE is required when MAIL_DRIVER=smtp in production',
+    );
+  }
   const rawResetUrlBase =
-    config.get<string>('PASSWORD_RESET_URL_BASE')?.trim() ||
-    DEFAULT_PASSWORD_RESET_URL_BASE;
+    explicitResetUrlBase || DEFAULT_PASSWORD_RESET_URL_BASE;
   const passwordResetUrlBase = parseHttpBaseUrl(
     rawResetUrlBase,
     'PASSWORD_RESET_URL_BASE',
+    isProdSmtp,
   );
   const passwordResetTtlMs = readPasswordResetTtlMs(config);
 

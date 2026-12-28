@@ -228,6 +228,16 @@ export class UserRepository {
           throw new UnauthorizedException('用户不存在或已被禁用');
         }
 
+        const previousEmail =
+          patch.email !== undefined
+            ? (
+                await tx.user_info.findFirst({
+                  where: { id: userId, is_del: false },
+                  select: { email: true },
+                })
+              )?.email
+            : undefined;
+
         const updated = await tx.user_info.updateMany({
           where: { id: userId, is_del: false },
           data: {
@@ -237,6 +247,17 @@ export class UserRepository {
         });
         if (updated.count === 0) {
           throw new UnauthorizedException('用户不存在或已被禁用');
+        }
+
+        if (patch.email !== undefined && previousEmail !== patch.email) {
+          // 换绑或清空邮箱时立即作废发往旧邮箱的未使用重置令牌
+          await tx.forget_admin_password.updateMany({
+            where: { admin_id: userId, is_del: false },
+            data: {
+              is_del: true,
+              deleted_by: userId,
+            },
+          });
         }
 
         const record = await tx.user_info.findFirst({
@@ -254,6 +275,7 @@ export class UserRepository {
 
   async updatePasswordAndRevokeResetTokens(
     userId: number,
+    expectedPasswordHash: string,
     passwordHash: string,
   ): Promise<void> {
     await this.prisma.$transaction(
@@ -263,15 +285,20 @@ export class UserRepository {
           throw new UnauthorizedException('用户不存在或已被禁用');
         }
 
+        // CAS 校验原密码哈希仍匹配，防止事务外验密后被并发密码重置/改密覆盖
         const updated = await tx.user_info.updateMany({
-          where: { id: userId, is_del: false },
+          where: {
+            id: userId,
+            is_del: false,
+            password: expectedPasswordHash,
+          },
           data: {
             password: passwordHash,
             updated_by: userId,
           },
         });
         if (updated.count === 0) {
-          throw new UnauthorizedException('用户不存在或已被禁用');
+          throw new ConflictException('密码状态已变更，请重试');
         }
 
         await tx.forget_admin_password.updateMany({
@@ -288,6 +315,7 @@ export class UserRepository {
 
   issuePasswordResetToken(
     userId: number,
+    expectedEmail: string,
     tokenHash: string,
   ): Promise<{ id: number } | null> {
     const now = new Date();
@@ -298,11 +326,21 @@ export class UserRepository {
           return null;
         }
 
+        // 持锁复核当前绑定邮箱未在并发换绑中被修改
+        const current = await tx.user_info.findFirst({
+          where: { id: userId, is_del: false },
+          select: { email: true },
+        });
+        if (!current || current.email.trim() !== expectedEmail) {
+          return null;
+        }
+
+        // 匿名找回密码无登录上下文，审计操作人留 null，目标归属由 admin_id 记录
         await tx.forget_admin_password.updateMany({
           where: { admin_id: userId, is_del: false },
           data: {
             is_del: true,
-            deleted_by: userId,
+            deleted_by: null,
           },
         });
 
@@ -312,7 +350,7 @@ export class UserRepository {
             random_temp: tokenHash,
             create_at: now,
             is_del: false,
-            created_by: userId,
+            created_by: null,
           },
           select: { id: true },
         });
@@ -322,15 +360,12 @@ export class UserRepository {
     );
   }
 
-  async revokePasswordResetTokenById(
-    tokenId: number,
-    userId: number,
-  ): Promise<void> {
+  async revokePasswordResetTokenById(tokenId: number): Promise<void> {
     await this.prisma.forget_admin_password.updateMany({
       where: { id: tokenId, is_del: false },
       data: {
         is_del: true,
-        deleted_by: userId,
+        deleted_by: null,
       },
     });
   }
@@ -400,11 +435,12 @@ export class UserRepository {
           throw new BadRequestException('重置令牌无效或已过期');
         }
 
+        // 匿名重置密码无登录上下文，审计操作人留 null
         await tx.forget_admin_password.updateMany({
           where: { admin_id: candidate.admin_id, is_del: false },
           data: {
             is_del: true,
-            deleted_by: candidate.admin_id,
+            deleted_by: null,
           },
         });
 
@@ -412,7 +448,7 @@ export class UserRepository {
           where: { id: candidate.admin_id, is_del: false },
           data: {
             password: newPasswordHash,
-            updated_by: candidate.admin_id,
+            updated_by: null,
           },
         });
         if (updated.count === 0) {
@@ -521,6 +557,16 @@ export class UserRepository {
             }
           }
 
+          const previousEmail =
+            input.patch.email !== undefined
+              ? (
+                  await tx.user_info.findFirst({
+                    where: { id: input.userId, is_del: false },
+                    select: { email: true },
+                  })
+                )?.email
+              : undefined;
+
           const updated = await tx.user_info.updateMany({
             where: { id: input.userId, is_del: false },
             data: {
@@ -530,6 +576,20 @@ export class UserRepository {
           });
           if (updated.count === 0) {
             throw new NotFoundException('用户不存在');
+          }
+
+          if (
+            input.patch.email !== undefined &&
+            previousEmail !== input.patch.email
+          ) {
+            // 管理员修改或清空用户邮箱时同步作废发往旧邮箱的未使用重置令牌
+            await tx.forget_admin_password.updateMany({
+              where: { admin_id: input.userId, is_del: false },
+              data: {
+                is_del: true,
+                deleted_by: input.operatorId,
+              },
+            });
           }
 
           const user = await tx.user_info.findFirst({

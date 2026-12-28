@@ -157,8 +157,14 @@ describe('UserService', () => {
       });
 
       expect(res).toEqual({ updated: true });
-      const [, newHash] = repository.updatePasswordAndRevokeResetTokens.mock
-        .calls[0] as [number, string];
+      const [calledUserId, expectedHash, newHash] = repository
+        .updatePasswordAndRevokeResetTokens.mock.calls[0] as [
+        number,
+        string,
+        string,
+      ];
+      expect(calledUserId).toBe(10);
+      expect(expectedHash).toBe(currentHash);
       expect(newHash).toMatch(/^\$2[aby]\$/);
     });
   });
@@ -199,8 +205,9 @@ describe('UserService', () => {
       const res = await service.requestPasswordReset({ account: 'alice' });
       expect(res).toEqual({ accepted: true });
 
-      const [, storedHash] = repository.issuePasswordResetToken.mock
-        .calls[0] as [number, string];
+      const [, expectedEmail, storedHash] = repository.issuePasswordResetToken
+        .mock.calls[0] as [number, string, string];
+      expect(expectedEmail).toBe('alice@example.com');
       expect(storedHash).toHaveLength(36);
       expect(storedHash).toMatch(/^[a-f0-9]{36}$/);
 
@@ -214,17 +221,14 @@ describe('UserService', () => {
       const rawToken = tokenMatch![1];
       expect(hashPasswordResetToken(rawToken)).toBe(storedHash);
 
-      // 模拟发信失败，确认自动补偿作废刚写入的令牌
+      // 模拟发信失败：自动补偿作废令牌，且对外统一返回 accepted:true 防账号枚举
       mailService.send.mockRejectedValueOnce(new Error('smtp down'));
       repository.revokePasswordResetTokenById.mockResolvedValueOnce(undefined);
 
       await expect(
         service.requestPasswordReset({ account: 'alice' }),
-      ).rejects.toThrow('smtp down');
-      expect(repository.revokePasswordResetTokenById).toHaveBeenCalledWith(
-        77,
-        10,
-      );
+      ).resolves.toEqual({ accepted: true });
+      expect(repository.revokePasswordResetTokenById).toHaveBeenCalledWith(77);
     });
 
     it('rejects invalid confirm token before running bcrypt hash to avoid CPU amplification', async () => {

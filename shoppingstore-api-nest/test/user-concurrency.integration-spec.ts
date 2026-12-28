@@ -207,9 +207,10 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
     return operator.id;
   }
 
-  it('serializes concurrent AuthService.register and UserService.createAdminUser on the same account (case-insensitive)', async () => {
-    const baseAccount = `race_user_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-    const upperVariant = baseAccount.replace('race_user', 'Race_User');
+  it('serializes concurrent AuthService.register and UserService.createAdminUser on the same account (case and diacritic insensitive)', async () => {
+    const baseAccount = `abc_race_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+    const upperVariant = baseAccount.replace('abc_race', 'Abc_Race');
+    const diacriticVariant = baseAccount.replace('abc_race', 'Äbc_race');
     const operatorId = await createOperatorWithRoleAssignPermission('race');
 
     const results = await Promise.allSettled([
@@ -218,12 +219,24 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
         { account: upperVariant, password: 'Password2!', role_ids: [] },
         operatorId,
       ),
-      authService.register({ account: upperVariant, password: 'Password3!' }),
+      authService.register({
+        account: diacriticVariant,
+        password: 'Password3!',
+      }),
       userService.createAdminUser(
         { account: baseAccount, password: 'Password4!', role_ids: [] },
         operatorId,
       ),
     ]);
+
+    const dbRows = await prisma.user_info.findMany({
+      where: { account: baseAccount, is_del: false },
+      select: { id: true },
+    });
+    // 断言前登记所有写入的用户 ID，避免测试失败时残留测试数据
+    for (const row of dbRows) {
+      createdUserIds.push(row.id);
+    }
 
     const fulfilled = results.filter((r) => r.status === 'fulfilled');
     const rejected = results.filter((r) => r.status === 'rejected');
@@ -234,13 +247,7 @@ describe('User Concurrency & Password Reset Integration (Real MySQL InnoDB)', ()
         ConflictException,
       );
     }
-
-    const dbRows = await prisma.user_info.findMany({
-      where: { account: baseAccount, is_del: false },
-      select: { id: true },
-    });
     expect(dbRows).toHaveLength(1);
-    createdUserIds.push(dbRows[0].id);
   });
 
   it('allows a password reset token to be consumed exactly once under 10 concurrent confirm requests', async () => {
