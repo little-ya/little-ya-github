@@ -1,9 +1,10 @@
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS,
   ADVISORY_LOCK_CONNECT_TIMEOUT_MS,
+  ADVISORY_LOCK_IDLE_TIMEOUT_MS,
   ADVISORY_LOCK_POOL_CONNECTION_LIMIT,
+  ADVISORY_LOCK_POOL_MAX_IDLE,
   APP_POOL_ACQUIRE_TIMEOUT_MS,
   APP_POOL_CONNECT_TIMEOUT_MS,
   APP_POOL_IDLE_TIMEOUT_SECONDS,
@@ -30,7 +31,7 @@ describe('PrismaService pool config & shutdown guard', () => {
     vi.restoreAllMocks();
   });
 
-  it('业务主池配置有界 socketTimeout 且 idleTimeout 小于 socketTimeout，锁池不设 socketTimeout', () => {
+  it('业务主池配置有界 socketTimeout 且 idleTimeout 小于 socketTimeout，mysql2 锁池不设全局 socketTimeout', () => {
     const base = poolConfigFromUrl(
       'mysql://nest_app:secret@127.0.0.1:3306/shopping_store',
       false,
@@ -44,17 +45,20 @@ describe('PrismaService pool config & shutdown guard', () => {
     expect(appPool.idleTimeout * 1000).toBeLessThan(appPool.socketTimeout);
 
     const lockPool = buildAdvisoryLockPoolConfig(base);
+    expect(lockPool.allowPublicKeyRetrieval).toBe(true);
     expect(lockPool.connectionLimit).toBe(ADVISORY_LOCK_POOL_CONNECTION_LIMIT);
+    expect(lockPool.maxIdle).toBe(ADVISORY_LOCK_POOL_MAX_IDLE);
+    expect(lockPool.maxIdle).toBeLessThan(lockPool.connectionLimit!);
     expect(lockPool.connectTimeout).toBe(ADVISORY_LOCK_CONNECT_TIMEOUT_MS);
-    expect(lockPool.acquireTimeout).toBe(ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS);
-    expect(lockPool.minimumIdle).toBe(0);
+    expect(lockPool.idleTimeout).toBe(ADVISORY_LOCK_IDLE_TIMEOUT_MS);
+    expect(lockPool.waitForConnections).toBe(true);
     expect('socketTimeout' in lockPool).toBe(false);
   });
 
-  it('getAdvisoryLockPool 同步创建原生池不发探测查询，且 onModuleDestroy 后拒绝新建', async () => {
+  it('getAdvisoryLockPool 同步创建原生 mysql2 池不发探测查询，且 onModuleDestroy 后拒绝新建', async () => {
     const { service } = createService();
 
-    // 不依赖真实 MySQL 服务：原生 mariadb.createPool + minimumIdle: 0 同步返回池对象，无 SELECT VERSION() 阻塞
+    // 不依赖真实 MySQL 服务：mysql2.createPool 懒建连同步返回池对象，无 SELECT VERSION() 阻塞
     const pool = await service.getAdvisoryLockPool();
     expect(typeof pool.getConnection).toBe('function');
     expect(typeof pool.end).toBe('function');
