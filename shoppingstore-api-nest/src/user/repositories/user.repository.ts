@@ -5,11 +5,10 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { AccountLockService } from '../../auth/account-lock.service.js';
 import type { SafeUserDto } from '../../auth/dto/auth-response.dto.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { NESTED_LOCKED_TX_OPTIONS } from '../../prisma/advisory-lock.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { withAnchorRowLockedTransaction } from '../../prisma/transaction-lock.util.js';
 import type { UserRoleSummaryDto } from '../dto/user-response.dto.js';
 import { DEFAULT_BUYER_ROLE_ID } from '../user.constants.js';
 
@@ -130,10 +129,7 @@ export function pickDefinedAdminUserFields(
 
 @Injectable()
 export class UserRepository {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly accountLockService: AccountLockService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async findPage(params: FindUserPageParams): Promise<{
     items: AdminUserRecord[];
@@ -465,160 +461,167 @@ export class UserRepository {
     const uniqueRoleIds =
       input.roleIds !== undefined ? [...new Set(input.roleIds)] : undefined;
 
-    return this.accountLockService.withAccountLock(input.account, () =>
-      this.prisma.$transaction(
-        async (tx) => {
-          const existing = await tx.user_info.findFirst({
-            where: { account: input.account, is_del: false },
-            select: { id: true },
-          });
-          if (existing) {
-            throw new ConflictException('账号已存在');
-          }
+    return withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'user_info',
+        duplicateMessage: '账号已存在',
+        busyMessage: '账号操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        const existing = await tx.user_info.findFirst({
+          where: { account: input.account, is_del: false },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new ConflictException('账号已存在');
+        }
 
-          let rolesToAssign: UserRoleSummaryDto[] = [];
-          if (uniqueRoleIds !== undefined) {
-            if (uniqueRoleIds.length > 0) {
-              // 以 FOR SHARE 按 id ASC 锁定目标角色，与并发 DELETE /admin/roles/:id 的 FOR UPDATE 互斥
-              rolesToAssign = await this.lockActiveRolesForShare(
-                tx,
-                uniqueRoleIds,
-              );
-              if (rolesToAssign.length !== uniqueRoleIds.length) {
-                throw new BadRequestException('存在无效或已删除的角色 ID');
-              }
+        let rolesToAssign: UserRoleSummaryDto[] = [];
+        if (uniqueRoleIds !== undefined) {
+          if (uniqueRoleIds.length > 0) {
+            // 以 FOR SHARE 按 id ASC 锁定目标角色，与并发 DELETE /admin/roles/:id 的 FOR UPDATE 互斥
+            rolesToAssign = await this.lockActiveRolesForShare(
+              tx,
+              uniqueRoleIds,
+            );
+            if (rolesToAssign.length !== uniqueRoleIds.length) {
+              throw new BadRequestException('存在无效或已删除的角色 ID');
             }
-          } else {
-            rolesToAssign = await this.lockActiveRolesForShare(tx, [
-              DEFAULT_BUYER_ROLE_ID,
-            ]);
           }
+        } else {
+          rolesToAssign = await this.lockActiveRolesForShare(tx, [
+            DEFAULT_BUYER_ROLE_ID,
+          ]);
+        }
 
-          const created = await tx.user_info.create({
-            data: {
-              account: input.account,
-              password: input.passwordHash,
-              nick_name: input.nick_name,
-              avatar: input.avatar,
-              telephone: input.telephone,
-              email: input.email,
+        const created = await tx.user_info.create({
+          data: {
+            account: input.account,
+            password: input.passwordHash,
+            nick_name: input.nick_name,
+            avatar: input.avatar,
+            telephone: input.telephone,
+            email: input.email,
+            create_at: now,
+            is_del: false,
+            created_by: input.operatorId,
+          },
+          select: ADMIN_USER_SELECT,
+        });
+
+        if (rolesToAssign.length > 0) {
+          await tx.user_role_info.createMany({
+            data: rolesToAssign.map((role) => ({
+              user_id: created.id,
+              role_id: role.id,
               create_at: now,
               is_del: false,
               created_by: input.operatorId,
-            },
-            select: ADMIN_USER_SELECT,
+            })),
           });
+        }
 
-          if (rolesToAssign.length > 0) {
-            await tx.user_role_info.createMany({
-              data: rolesToAssign.map((role) => ({
-                user_id: created.id,
-                role_id: role.id,
-                create_at: now,
-                is_del: false,
-                created_by: input.operatorId,
-              })),
-            });
-          }
-
-          return {
-            ...created,
-            roles: rolesToAssign,
-          };
-        },
-        NESTED_LOCKED_TX_OPTIONS,
-      ),
+        return {
+          ...created,
+          roles: rolesToAssign,
+        };
+      },
     );
   }
 
   async updateByAdmin(input: UpdateAdminUserInput): Promise<AdminUserRecord> {
-    const executeUpdate = (): Promise<AdminUserRecord> =>
-      this.prisma.$transaction(
-        async (tx) => {
-          const active = await this.lockActiveUser(tx, input.userId);
-          if (!active) {
-            throw new NotFoundException('用户不存在');
-          }
+    const applyUpdate = async (
+      tx: Prisma.TransactionClient,
+    ): Promise<AdminUserRecord> => {
+      const active = await this.lockActiveUser(tx, input.userId);
+      if (!active) {
+        throw new NotFoundException('用户不存在');
+      }
 
-          if (input.patch.account !== undefined) {
-            const conflict = await tx.user_info.findFirst({
-              where: {
-                account: input.patch.account,
-                is_del: false,
-                id: { not: input.userId },
-              },
-              select: { id: true },
-            });
-            if (conflict) {
-              throw new ConflictException('账号已存在');
-            }
-          }
+      if (input.patch.account !== undefined) {
+        const conflict = await tx.user_info.findFirst({
+          where: {
+            account: input.patch.account,
+            is_del: false,
+            id: { not: input.userId },
+          },
+          select: { id: true },
+        });
+        if (conflict) {
+          throw new ConflictException('账号已存在');
+        }
+      }
 
-          const previousEmail =
-            input.patch.email !== undefined
-              ? (
-                  await tx.user_info.findFirst({
-                    where: { id: input.userId, is_del: false },
-                    select: { email: true },
-                  })
-                )?.email
-              : undefined;
+      const previousEmail =
+        input.patch.email !== undefined
+          ? (
+              await tx.user_info.findFirst({
+                where: { id: input.userId, is_del: false },
+                select: { email: true },
+              })
+            )?.email
+          : undefined;
 
-          const updated = await tx.user_info.updateMany({
-            where: { id: input.userId, is_del: false },
-            data: {
-              ...input.patch,
-              updated_by: input.operatorId,
-            },
-          });
-          if (updated.count === 0) {
-            throw new NotFoundException('用户不存在');
-          }
-
-          if (
-            input.patch.email !== undefined &&
-            previousEmail !== input.patch.email
-          ) {
-            // 管理员修改或清空用户邮箱时同步作废发往旧邮箱的未使用重置令牌
-            await tx.forget_admin_password.updateMany({
-              where: { admin_id: input.userId, is_del: false },
-              data: {
-                is_del: true,
-                deleted_by: input.operatorId,
-              },
-            });
-          }
-
-          const user = await tx.user_info.findFirst({
-            where: { id: input.userId, is_del: false },
-            select: ADMIN_USER_SELECT,
-          });
-          if (!user) {
-            throw new NotFoundException('用户不存在');
-          }
-
-          const rolesByUserId = await this.findActiveRolesMapByUserIds(
-            [user.id],
-            tx,
-          );
-          return {
-            ...user,
-            roles: rolesByUserId.get(user.id) ?? [],
-          };
+      const updated = await tx.user_info.updateMany({
+        where: { id: input.userId, is_del: false },
+        data: {
+          ...input.patch,
+          updated_by: input.operatorId,
         },
-        input.patch.account !== undefined
-          ? NESTED_LOCKED_TX_OPTIONS
-          : { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      });
+      if (updated.count === 0) {
+        throw new NotFoundException('用户不存在');
+      }
+
+      if (
+        input.patch.email !== undefined &&
+        previousEmail !== input.patch.email
+      ) {
+        // 管理员修改或清空用户邮箱时同步作废发往旧邮箱的未使用重置令牌
+        await tx.forget_admin_password.updateMany({
+          where: { admin_id: input.userId, is_del: false },
+          data: {
+            is_del: true,
+            deleted_by: input.operatorId,
+          },
+        });
+      }
+
+      const user = await tx.user_info.findFirst({
+        where: { id: input.userId, is_del: false },
+        select: ADMIN_USER_SELECT,
+      });
+      if (!user) {
+        throw new NotFoundException('用户不存在');
+      }
+
+      const rolesByUserId = await this.findActiveRolesMapByUserIds(
+        [user.id],
+        tx,
       );
+      return {
+        ...user,
+        roles: rolesByUserId.get(user.id) ?? [],
+      };
+    };
 
     if (input.patch.account !== undefined) {
-      return this.accountLockService.withAccountLock(
-        input.patch.account,
-        executeUpdate,
+      // 锚点行（MIN(id)）已先锁定，再按 id ASC 锁定目标用户行，同会话内完成判重与更新
+      return withAnchorRowLockedTransaction(
+        this.prisma,
+        {
+          table: 'user_info',
+          duplicateMessage: '账号已存在',
+          busyMessage: '账号操作请求处理中，请稍后重试',
+        },
+        applyUpdate,
       );
     }
 
-    return executeUpdate();
+    return this.prisma.$transaction(applyUpdate, {
+      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+    });
   }
 
   softDeleteByAdmin(

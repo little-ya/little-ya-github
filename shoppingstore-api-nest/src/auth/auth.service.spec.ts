@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { buildAccountLockKey } from './account-lock.service.js';
+import { UNIQUE_WRITE_TX_OPTIONS } from '../prisma/transaction-lock.util.js';
 import { AuthService } from './auth.service.js';
 import { PasswordService } from './password.service.js';
 
@@ -22,7 +23,7 @@ interface MockPrisma {
 function createMockPrisma(): MockPrisma {
   const mock: MockPrisma = {
     $transaction: vi.fn(),
-    $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 1 }]),
     user_info: {
       findFirst: vi.fn(),
       create: vi.fn(),
@@ -99,15 +100,14 @@ describe('AuthService', () => {
       expect('password' in res.user).toBe(false);
     });
 
-    it('throws ConflictException when active account already exists and releases advisory lock', async () => {
+    it('throws ConflictException when active account already exists inside anchor-locked tx', async () => {
       prisma.user_info.findFirst.mockResolvedValue({ id: 1, account: 'alice' });
 
       await expect(
         service.register({ account: 'alice', password: 'a'.repeat(10) }),
       ).rejects.toThrow(ConflictException);
       expect(prisma.user_info.create).not.toHaveBeenCalled();
-      // GET_LOCK + RELEASE_LOCK both called even on ConflictException
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     });
 
     it('maps Prisma P2002 unique constraint violation to ConflictException', async () => {
@@ -117,124 +117,59 @@ describe('AuthService', () => {
       await expect(
         service.register({ account: 'alice', password: 'a'.repeat(10) }),
       ).rejects.toThrow(ConflictException);
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     });
 
-    it('uses explicit transaction timeout > lock wait and preserves primary error if RELEASE_LOCK fails', async () => {
+    it('uses explicit ReadCommitted transaction timeout and preserves primary db errors', async () => {
       const dbError = new Error('primary db failure');
       prisma.user_info.findFirst.mockResolvedValue(null);
       prisma.user_info.create.mockRejectedValue(dbError);
-      prisma.$queryRaw
-        .mockResolvedValueOnce([{ locked: 1 }])
-        .mockRejectedValueOnce(new Error('closed tx'));
 
       await expect(
         service.register({ account: 'alice', password: 'a'.repeat(10) }),
       ).rejects.toBe(dbError);
       expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-        timeout: 10_000,
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        maxWait: UNIQUE_WRITE_TX_OPTIONS.maxWait,
+        timeout: UNIQUE_WRITE_TX_OPTIONS.timeout,
       });
     });
 
-    it('throws ConflictException when GET_LOCK times out without calling RELEASE_LOCK', async () => {
-      prisma.$queryRaw.mockResolvedValueOnce([{ locked: 0 }]);
+    it('maps InnoDB lock wait timeout (1205) to ConflictException', async () => {
+      prisma.$queryRaw.mockRejectedValueOnce(
+        new Error('Lock wait timeout exceeded; try restarting transaction'),
+      );
 
       await expect(
         service.register({ account: 'alice', password: 'a'.repeat(10) }),
       ).rejects.toThrow(ConflictException);
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(prisma.user_info.create).not.toHaveBeenCalled();
     });
 
-    it('serializes concurrent registrations for the same account so only one succeeds', async () => {
-      let stored: Record<string, unknown> | null = null;
-      prisma.user_info.findFirst.mockImplementation(async () => stored);
-      prisma.user_info.create.mockImplementation(
-        async ({ data }: { data: Record<string, unknown> }) => {
-          stored = { id: 300, ...data };
-          return stored;
-        },
-      );
-
-      const results = await Promise.allSettled([
-        service.register({
-          account: 'concurrent_user',
-          password: 'a'.repeat(10),
-        }),
-        service.register({
-          account: 'concurrent_user',
-          password: 'b'.repeat(10),
-        }),
-      ]);
-
-      const fulfilled = results.filter((r) => r.status === 'fulfilled');
-      const rejected = results.filter((r) => r.status === 'rejected');
-      expect(fulfilled).toHaveLength(1);
-      expect(rejected).toHaveLength(1);
-      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
-        ConflictException,
-      );
-      expect(prisma.user_info.create).toHaveBeenCalledTimes(1);
-    });
-
-    it('caps concurrent lock transactions at 4 across overlapping distinct-account registrations', async () => {
-      vi.spyOn(passwordService, 'hash').mockResolvedValue('$2b$10$mockedhash');
-      let inFlight = 0;
-      let peakInFlight = 0;
-      const gates: Array<() => void> = [];
-
+    it('falls back to RepeatableRead when user_info is empty and retries once on P2034 deadlock', async () => {
+      prisma.$queryRaw
+        .mockResolvedValueOnce([]) // ReadCommitted 发现空表
+        .mockResolvedValueOnce([]) // RepeatableRead 第 1 次
+        .mockResolvedValueOnce([{ id: 1 }]); // RepeatableRead 重试第 2 次
       prisma.user_info.findFirst.mockResolvedValue(null);
-      prisma.user_info.create.mockImplementation(
-        async ({ data }: { data: { account: string } }) => {
-          inFlight += 1;
-          peakInFlight = Math.max(peakInFlight, inFlight);
-          await new Promise<void>((resolve) => {
-            gates.push(resolve);
-          });
-          inFlight -= 1;
-          return {
-            id: Math.floor(Math.random() * 1000) + 100,
-            account: data.account,
-            nick_name: data.account,
-            avatar: '',
-            telephone: '',
-            email: '',
-          };
-        },
-      );
+      prisma.user_info.create
+        .mockRejectedValueOnce({ code: 'P2034' })
+        .mockResolvedValueOnce({
+          id: 301,
+          account: 'first_user',
+          nick_name: 'first_user',
+          avatar: '',
+          telephone: '',
+          email: '',
+        });
 
-      // 先并发发起 6 个不同账号注册（前 4 个占满槽位，后 2 个进入等待队列）
-      const batch = Array.from({ length: 6 }, (_, i) =>
-        service.register({ account: `user_${i}`, password: 'a'.repeat(10) }),
-      );
+      const res = await service.register({
+        account: 'first_user',
+        password: 'a'.repeat(10),
+      });
 
-      // 等待前 4 个进入 create
-      while (gates.length < 4) {
-        await new Promise((r) => setTimeout(r, 1));
-      }
-      expect(peakInFlight).toBe(4);
-
-      // 在释放第 1 个槽位的同一轮微任务里插入 2 个新账号，验证不会插队突破上限 4
-      gates.shift()!();
-      batch.push(
-        service.register({ account: 'user_6', password: 'a'.repeat(10) }),
-        service.register({ account: 'user_7', password: 'a'.repeat(10) }),
-      );
-
-      // 逐一放行剩余请求直至全部完成
-      const drain = setInterval(() => {
-        const release = gates.shift();
-        if (release) release();
-      }, 1);
-
-      try {
-        const results = await Promise.all(batch);
-        expect(results).toHaveLength(8);
-      } finally {
-        clearInterval(drain);
-      }
-
-      expect(peakInFlight).toBe(4);
+      expect(res.user.id).toBe(301);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -363,11 +298,6 @@ describe('AuthService', () => {
         password: '123456',
       });
       expect(res.user.id).toBe(2);
-    });
-
-    it('normalizes case and diacritics identically in AccountLockService lock keys', () => {
-      expect(buildAccountLockKey('Äbc')).toBe(buildAccountLockKey('Abc'));
-      expect(buildAccountLockKey('  café  ')).toBe(buildAccountLockKey('CAFE'));
     });
 
     it('throws UnauthorizedException for missing user or wrong password', async () => {

@@ -2,13 +2,11 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { NESTED_LOCKED_TX_OPTIONS } from '../prisma/advisory-lock.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AccountLockService } from './account-lock.service.js';
+import { withAnchorRowLockedTransaction } from '../prisma/transaction-lock.util.js';
 import type {
   LoginResponseDto,
   ProfileResponseDto,
@@ -85,52 +83,48 @@ function toSafeUser(user: Omit<UserRecord, 'password'>): SafeUserDto {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private readonly accountLockService: AccountLockService;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwordService: PasswordService,
     private readonly jwtService: JwtService,
-    @Optional() accountLockService?: AccountLockService,
-  ) {
-    this.accountLockService =
-      accountLockService ?? new AccountLockService(prisma);
-  }
+  ) {}
 
   async register(dto: RegisterDto): Promise<RegisterResponseDto> {
     const account = dto.account.trim();
-    // 先完成耗时 bcrypt 计算，避免在数据库锁内持有连接
+    // 先完成耗时 bcrypt 计算，避免在数据库事务行锁内持有连接
     const passwordHash = await this.passwordService.hash(dto.password);
 
-    const created = await this.accountLockService.withAccountLock(
-      account,
-      () =>
-        this.prisma.$transaction(
-          async (tx) => {
-            // 在受控超时事务内完成判重与插入，确保提交/回滚完成后再释放命名锁
-            const existing = await tx.user_info.findFirst({
-              where: { account, is_del: false },
-              select: { id: true },
-            });
-            if (existing) {
-              throw new ConflictException('账号已存在');
-            }
+    const created = await withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'user_info',
+        duplicateMessage: '账号已存在',
+        busyMessage: '账号操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        // 在同一 InnoDB 事务与会话内完成锚点行加锁、判重与插入，连接断开时自动回滚
+        const existing = await tx.user_info.findFirst({
+          where: { account, is_del: false },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new ConflictException('账号已存在');
+        }
 
-            return tx.user_info.create({
-              data: {
-                account,
-                password: passwordHash,
-                nick_name: dto.nick_name?.trim() || account,
-                avatar: dto.avatar?.trim() ?? '',
-                telephone: dto.telephone?.trim() ?? '',
-                email: dto.email?.trim() ?? '',
-                create_at: new Date(),
-              },
-              select: SAFE_USER_SELECT,
-            });
+        return tx.user_info.create({
+          data: {
+            account,
+            password: passwordHash,
+            nick_name: dto.nick_name?.trim() || account,
+            avatar: dto.avatar?.trim() ?? '',
+            telephone: dto.telephone?.trim() ?? '',
+            email: dto.email?.trim() ?? '',
+            create_at: new Date(),
           },
-          NESTED_LOCKED_TX_OPTIONS,
-        ),
+          select: SAFE_USER_SELECT,
+        });
+      },
     );
 
     const accessToken = await this.signToken(created.id, created.account);

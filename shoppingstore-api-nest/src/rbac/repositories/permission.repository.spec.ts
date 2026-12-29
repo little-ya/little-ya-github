@@ -1,32 +1,24 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { PermissionRepository } from './permission.repository.js';
-import type { RbacLockService } from './rbac-lock.service.js';
-
-function createPassthroughLock(): RbacLockService {
-  return {
-    withRoleNameLock: vi.fn((_name: string, fn: () => Promise<unknown>) =>
-      fn(),
-    ),
-    withPermissionKeyLock: vi.fn((_key: string, fn: () => Promise<unknown>) =>
-      fn(),
-    ),
-  } as unknown as RbacLockService;
-}
 
 describe('PermissionRepository', () => {
   it('createPermission 父权限不存在抛出 400，permission_key 冲突抛出 409', async () => {
     const txMissingParent = {
-      $queryRaw: vi.fn().mockResolvedValueOnce([]),
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: 1 }]) // anchor row
+        .mockResolvedValueOnce([]), // missing parent
     };
-    const repo1 = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txMissingParent) => unknown) =>
-          fn(txMissingParent),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo1 = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof txMissingParent) => unknown) =>
+        fn(txMissingParent),
+      ),
+    } as unknown as PrismaService);
     await expect(
       repo1.createPermission({
         permission_name: '子按钮',
@@ -43,19 +35,16 @@ describe('PermissionRepository', () => {
     ).rejects.toThrow(BadRequestException);
 
     const txDuplicateKey = {
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn().mockResolvedValueOnce([{ id: 1 }]), // anchor row
       permission_info: {
         findFirst: vi.fn().mockResolvedValue({ id: 3 }),
       },
     };
-    const repo2 = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txDuplicateKey) => unknown) =>
-          fn(txDuplicateKey),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo2 = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof txDuplicateKey) => unknown) =>
+        fn(txDuplicateKey),
+      ),
+    } as unknown as PrismaService);
     await expect(
       repo2.createPermission({
         permission_name: '重复',
@@ -81,12 +70,9 @@ describe('PermissionRepository', () => {
         { id: 41, parent_id: 41, permission_key: 'legacySelfCycle' },
       ]),
     };
-    const repo = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
 
     await expect(
       repo.updatePermission({ id: 1, patch: { parent_id: 3 }, operatorId: 1 }),
@@ -109,20 +95,29 @@ describe('PermissionRepository', () => {
         findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
       },
       role_permission_info: {
-        findMany: vi.fn().mockResolvedValue([
-          {
-            permission_id: 12,
-            permission_info: { permission_key: 'permissionInfo:update' },
-          },
-        ]),
+        findFirst: vi.fn().mockResolvedValue({ id: 100 }),
+        findMany: vi
+          .fn()
+          // 1) 校验具备 rolePermissionInfo:savePermission 允许修改已绑定权限
+          .mockResolvedValueOnce([
+            {
+              permission_info: {
+                permission_key: 'rolePermissionInfo:savePermission',
+              },
+            },
+          ])
+          // 2) 防自锁校验发现仅依赖该条 permissionInfo:update
+          .mockResolvedValueOnce([
+            {
+              permission_id: 12,
+              permission_info: { permission_key: 'permissionInfo:update' },
+            },
+          ]),
       },
     };
-    const repo = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
 
     // 即便仅改大小写，由于 PermissionsGuard 大小写敏感，仍会触发防自锁拦截
     await expect(
@@ -142,19 +137,19 @@ describe('PermissionRepository', () => {
         .fn()
         .mockResolvedValueOnce([{ id: 1 }])
         .mockResolvedValueOnce([{ id: 1, permission_key: 'order:read' }]),
+      role_permission_info: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
       permission_info: {
         findFirst: duplicateFindFirst,
         updateMany: vi.fn(),
       },
     };
-    const repo1 = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txConflict) => unknown) =>
-          fn(txConflict),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo1 = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof txConflict) => unknown) =>
+        fn(txConflict),
+      ),
+    } as unknown as PrismaService);
 
     await expect(
       repo1.updatePermission({
@@ -192,14 +187,11 @@ describe('PermissionRepository', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     };
-    const repo2 = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txSameKey) => unknown) =>
-          fn(txSameKey),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo2 = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof txSameKey) => unknown) =>
+        fn(txSameKey),
+      ),
+    } as unknown as PrismaService);
 
     const updated = await repo2.updatePermission({
       id: 41,
@@ -214,6 +206,39 @@ describe('PermissionRepository', () => {
     expect(sameKeyFindFirst).toHaveBeenCalledTimes(1);
   });
 
+  it('updatePermission 修改已绑定角色的 permission_key 时，缺少 rolePermissionInfo:savePermission 抛出 403 越权拦截', async () => {
+    const updateMany = vi.fn();
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: 2 }]) // operator active
+        .mockResolvedValueOnce([{ id: 99, permission_key: 'demo:view' }]),
+      role_permission_info: {
+        findFirst: vi.fn().mockResolvedValue({ id: 500 }), // 已绑定到某有效角色
+        findMany: vi.fn().mockResolvedValue([]), // 操作者不含 rolePermissionInfo:savePermission
+      },
+      user_role_info: {
+        findMany: vi.fn().mockResolvedValue([{ role_id: 8 }]),
+      },
+      permission_info: {
+        findFirst: vi.fn(),
+        updateMany,
+      },
+    };
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
+
+    await expect(
+      repo.updatePermission({
+        id: 99,
+        patch: { permission_key: 'rolePermissionInfo:savePermission' },
+        operatorId: 2,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it('softDeletePermission 存在未删除子权限时抛出 409，排除自身自引用脏数据', async () => {
     const tx = {
       $queryRaw: vi
@@ -225,12 +250,9 @@ describe('PermissionRepository', () => {
         updateMany: vi.fn(),
       },
     };
-    const repo = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
 
     await expect(repo.softDeletePermission(10, 1)).rejects.toThrow(
       ConflictException,
@@ -254,12 +276,9 @@ describe('PermissionRepository', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 3 }),
       },
     };
-    const repo = new PermissionRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
 
     const deleted = await repo.softDeletePermission(20, 1);
     expect(deleted).toBe(true);

@@ -3,23 +3,21 @@ import net from 'node:net';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { AuthService } from '../src/auth/auth.service.js';
-import { AdvisoryLockService } from '../src/prisma/advisory-lock.service.js';
 import { parseLocalDatabaseUrl } from '../src/prisma/database-url.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import {
-  type AdvisoryLockPool,
-  buildAdvisoryLockPoolConfig,
-  createMysql2AdvisoryLockPool,
   poolConfigFromUrl,
   PrismaService,
 } from '../src/prisma/prisma.service.js';
 import { RbacModule } from '../src/rbac/rbac.module.js';
+import { RoleRepository } from '../src/rbac/repositories/role.repository.js';
 import { PermissionService } from '../src/rbac/services/permission.service.js';
 import { RoleService } from '../src/rbac/services/role.service.js';
 import { UserService } from '../src/user/services/user.service.js';
@@ -74,7 +72,6 @@ function resolveIsolatedTestDatabaseUrl(): string {
 describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
   let moduleRef: TestingModule;
   let prisma: PrismaService;
-  let advisoryLockService: AdvisoryLockService;
   let authService: AuthService;
   let roleService: RoleService;
   let permissionService: PermissionService;
@@ -109,7 +106,6 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     }).compile();
 
     prisma = moduleRef.get(PrismaService);
-    advisoryLockService = moduleRef.get(AdvisoryLockService);
     authService = moduleRef.get(AuthService);
     roleService = moduleRef.get(RoleService);
     permissionService = moduleRef.get(PermissionService);
@@ -650,101 +646,54 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     expect(remainingRoles).toBe(1);
   });
 
-  it('真实 MySQL + TCP 代理故障注入：RELEASE_LOCK 响应黑洞超时或返回 1094 时直接销毁 TCP，零辅助 KILL 连接、零未捕获拒绝、锁立即释放', async () => {
+  it('真实 MySQL 双实例断连测试：实例 A 判重后会话异常断开自动回滚并释放行锁，实例 B 唯一写入零重复', async () => {
+    const operatorId = await createIsolatedOperator('disconnect_atomicity');
     const testDbUrl = resolveIsolatedTestDatabaseUrl();
     const realDbConfig = poolConfigFromUrl(testDbUrl, false);
-    const unhandledErrors: unknown[] = [];
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledErrors.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandledRejection);
+    const targetRoleName = `disc_role_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
 
-    // 启动透明 TCP 代理连接真实 MySQL，用于对“已发出的 RELEASE_LOCK / 挂起查询 / COM_QUIT”注入黑洞与真实 MySQL 1094 ERR 包
-    let faultMode:
-      | 'blackhole'
-      | 'err1094'
-      | 'hang_query'
-      | 'peer_fin_query'
-      | 'blackhole_quit' = 'blackhole';
-    let totalAcceptedConnections = 0;
-    const activeProxySockets = new Set<net.Socket>();
-    const activeUpstreamSockets = new Set<net.Socket>();
+    let sawRoleInsert = false;
+    let disconnectedBeforeCommit = false;
+    const proxySockets = new Set<net.Socket>();
+    const upstreamSockets = new Set<net.Socket>();
 
-    const buildMysqlErrPacket = (
-      errorCode: number,
-      sqlState: string,
-      message: string,
-      sequenceId = 1,
-    ): Buffer => {
-      const msgBuf = Buffer.from(message, 'utf8');
-      const payload = Buffer.alloc(1 + 2 + 1 + 5 + msgBuf.length);
-      payload[0] = 0xff;
-      payload.writeUInt16LE(errorCode, 1);
-      payload[3] = 0x23; // '#'
-      payload.write(sqlState.slice(0, 5), 4, 'ascii');
-      msgBuf.copy(payload, 9);
-      const header = Buffer.alloc(4);
-      header.writeUIntLE(payload.length, 0, 3);
-      header[3] = sequenceId;
-      return Buffer.concat([header, payload]);
-    };
-
+    // 启动透明 TCP 代理连接真实 MySQL：
+    // 在实例 A 持有锚点行锁、判重通过并完成 INSERT 即将 COMMIT 时强行断开会话
     const proxyServer = net.createServer((clientSocket) => {
-      totalAcceptedConnections += 1;
-      activeProxySockets.add(clientSocket);
-      let dropServerResponses = false;
-
+      proxySockets.add(clientSocket);
       const upstreamSocket = net.connect(realDbConfig.port, realDbConfig.host);
-      activeUpstreamSockets.add(upstreamSocket);
+      upstreamSockets.add(upstreamSocket);
 
       clientSocket.on('data', (chunk) => {
         const text = chunk.toString('utf8');
+        if (text.includes('INSERT') && text.includes('role_info')) {
+          sawRoleInsert = true;
+        }
         if (
-          (faultMode === 'blackhole' || faultMode === 'err1094') &&
-          text.includes('RELEASE_LOCK')
+          sawRoleInsert &&
+          !disconnectedBeforeCommit &&
+          text.includes('COMMIT')
         ) {
-          dropServerResponses = true;
-          if (faultMode === 'err1094') {
-            // 沿真实 MySQL 协议回传 1094 (ER_NO_SUCH_THREAD) 错误包，触发驱动解析与销毁路径
-            clientSocket.write(
-              buildMysqlErrPacket(1094, 'HY000', 'Unknown thread id: 999999'),
-            );
-          }
-          // 模拟查询已发往 MySQL（或途中丢弃回包），不向客户端转发正常响应
+          disconnectedBeforeCommit = true;
+          // 模拟实例 A 数据库会话在提交前异常终止：锁与事务绑定同一会话，MySQL 自动回滚未提交 INSERT 并释放行锁
+          clientSocket.destroy();
+          upstreamSocket.destroy();
           return;
         }
-        if (faultMode === 'hang_query' && text.includes('hang_me')) {
-          dropServerResponses = true;
-          return;
+        if (!upstreamSocket.destroyed) {
+          upstreamSocket.write(chunk);
         }
-        if (faultMode === 'peer_fin_query' && text.includes('fin_me')) {
-          dropServerResponses = true;
-          // 对端直接发送 TCP FIN，验证 EOF 触发 socket.end() 后并发 conn.destroy() 仍使在途 query 立刻 reject
-          clientSocket.end();
-          return;
-        }
-        // MySQL COM_QUIT 数据包：长度=1, seq=0, command=0x01
-        if (
-          faultMode === 'blackhole_quit' &&
-          chunk.length === 5 &&
-          chunk[0] === 1 &&
-          chunk[4] === 0x01
-        ) {
-          dropServerResponses = true;
-          return;
-        }
-        upstreamSocket.write(chunk);
       });
 
       upstreamSocket.on('data', (chunk) => {
-        if (!dropServerResponses) {
+        if (!clientSocket.destroyed) {
           clientSocket.write(chunk);
         }
       });
 
       const cleanup = () => {
-        activeProxySockets.delete(clientSocket);
-        activeUpstreamSockets.delete(upstreamSocket);
+        proxySockets.delete(clientSocket);
+        upstreamSockets.delete(upstreamSocket);
         clientSocket.destroy();
         upstreamSocket.destroy();
       };
@@ -758,200 +707,46 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
       proxyServer.listen(0, '127.0.0.1', resolve),
     );
     const proxyPort = (proxyServer.address() as net.AddressInfo).port;
-    const proxyLockPool = createMysql2AdvisoryLockPool(
-      buildAdvisoryLockPoolConfig({
-        ...realDbConfig,
-        host: '127.0.0.1',
-        port: proxyPort,
-      }),
+    const proxyUrl = new URL(testDbUrl);
+    proxyUrl.hostname = '127.0.0.1';
+    proxyUrl.port = String(proxyPort);
+
+    const instanceAPrisma = new PrismaService(
+      new ConfigService({ DATABASE_URL: proxyUrl.toString() }),
     );
-
-    const proxyPrisma = {
-      getAdvisoryLockPool: async () => proxyLockPool,
-    } as unknown as PrismaService;
-    const proxyLockService = new AdvisoryLockService(proxyPrisma);
-
-    const resolveMysqlAdvisoryLockKey = async (
-      namespace: string,
-      rawKey: string,
-    ): Promise<string> => {
-      const rows = await prisma.$queryRaw<Array<{ lockKey: string }>>`
-        SELECT CONCAT(
-          ${namespace},
-          LEFT(
-            SHA2(
-              WEIGHT_STRING(
-                CAST(${rawKey} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
-              ),
-              256
-            ),
-            32
-          )
-        ) AS lockKey
-      `;
-      return rows[0].lockKey;
-    };
-
-    const queryIsFreeLock = async (lockKey: string): Promise<number> => {
-      const freeRows = await prisma.$queryRaw<Array<{ free: number | bigint }>>`
-        SELECT IS_FREE_LOCK(${lockKey}) AS free
-      `;
-      return Number(freeRows[0]?.free);
-    };
-
-    const key = `tcp_blackhole_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-    const expectedLockKey = await resolveMysqlAdvisoryLockKey(
-      'rbac:role:',
-      key,
-    );
-    const key1094 = `err1094_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-    const expectedLockKey1094 = await resolveMysqlAdvisoryLockKey(
-      'rbac:role:',
-      key1094,
-    );
-
-    const waitForProxySocketsClosed = async () => {
-      const closeDeadline = Date.now() + 1_000;
-      while (
-        Date.now() < closeDeadline &&
-        (activeProxySockets.size > 0 || activeUpstreamSockets.size > 0)
-      ) {
-        await new Promise((r) => setTimeout(r, 15));
-      }
-      expect(activeProxySockets.size).toBe(0);
-      expect(activeUpstreamSockets.size).toBe(0);
-    };
-
-    const waitForLockFree = async (lockKey: string) => {
-      let isFree = 0;
-      const freeDeadline = Date.now() + 1_000;
-      while (Date.now() < freeDeadline) {
-        isFree = await queryIsFreeLock(lockKey);
-        if (isFree === 1) {
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 15));
-      }
-      expect(isFree).toBe(1);
-    };
+    const instanceARoleRepo = new RoleRepository(instanceAPrisma);
 
     try {
-      // 场景 1：真实发出 RELEASE_LOCK 后代理黑洞丢弃回包 -> 3s 超时触发 conn.destroy() 直接关闭 TCP
-      faultMode = 'blackhole';
+      // 实例 A 经代理建角色：持锁判重并 INSERT 后在 COMMIT 前断连，事务自动回滚
       await expect(
-        proxyLockService.withLock(
-          {
-            namespace: 'rbac:role:',
-            key,
-            duplicateMessage: 'dup',
-            busyMessage: 'busy',
-          },
-          async () => {
-            // 持锁期间真实 MySQL 命名锁必须为已占用（IS_FREE_LOCK = 0），防止锁键不匹配造成假阳性
-            expect(await queryIsFreeLock(expectedLockKey)).toBe(0);
-            return 'ok-after-blackhole';
-          },
-        ),
-      ).resolves.toBe('ok-after-blackhole');
+        instanceARoleRepo.createRole({
+          role_name: targetRoleName,
+          operatorId,
+        }),
+      ).rejects.toThrow();
+      expect(sawRoleInsert).toBe(true);
+      expect(disconnectedBeforeCommit).toBe(true);
 
-      // 确认所有代理 TCP 连接真正关闭，且总建连数仅为 1（未新建任何辅助 KILL 连接）
-      await waitForProxySocketsClosed();
-      expect(totalAcceptedConnections).toBe(1);
-
-      // MySQL 服务端应已彻底释放该会话持有的命名锁（IS_FREE_LOCK = 1）
-      await waitForLockFree(expectedLockKey);
-
-      // 场景 2：真实发出 RELEASE_LOCK 后代理返回 MySQL 1094（ER_NO_SUCH_THREAD）协议错误包 -> 直接销毁 TCP，零辅助连接、零未捕获拒绝
-      faultMode = 'err1094';
-      await expect(
-        proxyLockService.withLock(
-          {
-            namespace: 'rbac:role:',
-            key: key1094,
-            duplicateMessage: 'dup',
-            busyMessage: 'busy',
-          },
-          async () => {
-            expect(await queryIsFreeLock(expectedLockKey1094)).toBe(0);
-            return 'ok-after-1094';
-          },
-        ),
-      ).resolves.toBe('ok-after-1094');
-
-      await waitForProxySocketsClosed();
-      expect(totalAcceptedConnections).toBe(2);
-      await waitForLockFree(expectedLockKey1094);
-
-      // 场景 3：在途查询黑洞期间主动调用 conn.destroy() -> query Promise 立即 reject（不永久挂起）且 TCP 立刻关闭
-      faultMode = 'hang_query';
-      const hungConn = await proxyLockPool.getConnection();
-      const startedAt = Date.now();
-      const inFlightQuery = hungConn.query("SELECT 'hang_me' AS v");
-      await new Promise((r) => setTimeout(r, 30));
-      hungConn.destroy();
-      await expect(inFlightQuery).rejects.toThrow();
-      expect(Date.now() - startedAt).toBeLessThan(1_000);
-      await waitForProxySocketsClosed();
-
-      // 场景 3b：在途查询遭遇对端 TCP FIN 与 conn.destroy() 竞态 -> query Promise 仍立即 reject，绝不挂死
-      faultMode = 'peer_fin_query';
-      const finConn = await proxyLockPool.getConnection();
-      const finStart = Date.now();
-      const finQuery = finConn.query("SELECT 'fin_me' AS v");
-      // 提前挂载 noop catch，避免在 await setTimeout 期间同步 reject 触发 PromiseRejectionHandledWarning
-      finQuery.catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 10));
-      finConn.destroy();
-      await expect(finQuery).rejects.toThrow();
-      expect(Date.now() - finStart).toBeLessThan(1_000);
-      await waitForProxySocketsClosed();
-
-      // 场景 4：空闲连接在 COM_QUIT 黑洞场景下调用 end() -> 宽限期后强拆残余空闲 TCP socket，且后续 getConnection 立即报错
-      faultMode = 'blackhole_quit';
-      const idleConn = await proxyLockPool.getConnection();
-      await idleConn.query('SELECT 1 AS ok');
-      await idleConn.release();
-      expect(activeProxySockets.size).toBe(1);
-      await proxyLockPool.end();
-      await waitForProxySocketsClosed();
-      await expect(proxyLockPool.getConnection()).rejects.toThrow(
-        'Advisory lock pool is closed',
+      // 实例 B 直连真实 MySQL 立即创建同名角色：行锁随 A 回滚自动释放，B 正常成功
+      const createdByB = await roleService.create(
+        { role_name: targetRoleName },
+        operatorId,
       );
+      createdRoleIds.push(createdByB.id);
 
-      // 等待一个事件循环确认零 unhandledRejection（进程安全存活）
-      await new Promise((r) => setTimeout(r, 50));
-      expect(unhandledErrors).toEqual([]);
-
-      // 两个键均可立即重新正常取锁
-      await expect(
-        advisoryLockService.withLock(
-          {
-            namespace: 'rbac:role:',
-            key,
-            duplicateMessage: 'dup',
-            busyMessage: 'busy',
-          },
-          async () => 'reacquired-1',
-        ),
-      ).resolves.toBe('reacquired-1');
-      await expect(
-        advisoryLockService.withLock(
-          {
-            namespace: 'rbac:role:',
-            key: key1094,
-            duplicateMessage: 'dup',
-            busyMessage: 'busy',
-          },
-          async () => 'reacquired-2',
-        ),
-      ).resolves.toBe('reacquired-2');
+      // 库中仅存在唯一一条记录，彻底消除双连接失锁提交重复数据问题
+      const rows = await prisma.role_info.findMany({
+        where: { role_name: targetRoleName, is_del: false },
+        select: { id: true },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].id).toBe(createdByB.id);
     } finally {
-      process.off('unhandledRejection', onUnhandledRejection);
-      await proxyLockPool.end().catch(() => undefined);
-      for (const sock of activeProxySockets) {
+      await instanceAPrisma.onModuleDestroy().catch(() => undefined);
+      for (const sock of proxySockets) {
         sock.destroy();
       }
-      for (const sock of activeUpstreamSockets) {
+      for (const sock of upstreamSockets) {
         sock.destroy();
       }
       await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
@@ -1049,328 +844,207 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     expect(danglingCount).toBe(0);
   });
 
-  it('服务停机排空保护：end() 期间不提前释放活跃命名锁，等待在途事务提交后再放锁，且超时有界', async () => {
-    const testDbUrl = resolveIsolatedTestDatabaseUrl();
-    const realDbConfig = poolConfigFromUrl(testDbUrl, false);
-    const poolA = createMysql2AdvisoryLockPool(
-      buildAdvisoryLockPoolConfig(realDbConfig),
-    );
-    const poolB = createMysql2AdvisoryLockPool(
-      buildAdvisoryLockPoolConfig(realDbConfig),
-    );
-    const lockServiceA = new AdvisoryLockService({
-      getAdvisoryLockPool: async () => poolA,
-    } as unknown as PrismaService);
-    const lockServiceB = new AdvisoryLockService({
-      getAdvisoryLockPool: async () => poolB,
-    } as unknown as PrismaService);
+  it('权限标识改名越权隔离：无角色授权权限的操作者改名已绑定权限返回 403，改名未绑定权限或持授权资格后正常放行', async () => {
+    const limitedAdmin = await createIsolatedOperator('perm_rename_guard');
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
 
-    const key = `shutdown_drain_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-    const lockKeyRows = await prisma.$queryRaw<Array<{ lockKey: string }>>`
-      SELECT CONCAT(
-        'rbac:role:',
-        LEFT(
-          SHA2(
-            WEIGHT_STRING(
-              CAST(${key} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
-            ),
-            256
-          ),
-          32
-        )
-      ) AS lockKey
-    `;
-    const actualLockKey = lockKeyRows[0].lockKey;
+    const editorRole = await roleService.create(
+      { role_name: `perm_editor_role_${suffix}` },
+      limitedAdmin,
+    );
+    createdRoleIds.push(editorRole.id);
 
-    let instanceACommittedAt = 0;
-    let instanceBAcquiredAt = 0;
-    let enteredLockA!: () => void;
-    const lockAEntered = new Promise<void>((resolve) => {
-      enteredLockA = resolve;
+    const boundPerm = await permissionService.create(
+      {
+        permission_name: '已绑定低危权限',
+        permission_type: 2,
+        permission_key: `bound_low_${suffix}`,
+      },
+      limitedAdmin,
+    );
+    createdPermissionIds.push(boundPerm.id);
+
+    const unboundPerm = await permissionService.create(
+      {
+        permission_name: '未绑定草稿权限',
+        permission_type: 2,
+        permission_key: `unbound_draft_${suffix}`,
+      },
+      limitedAdmin,
+    );
+    createdPermissionIds.push(unboundPerm.id);
+
+    let updatePerm = await prisma.permission_info.findFirst({
+      where: { permission_key: 'permissionInfo:update', is_del: false },
+      select: { id: true },
     });
-    let poolTimeout: AdvisoryLockPool | undefined;
-    let poolQueued: AdvisoryLockPool | undefined;
-
-    try {
-      const taskA = lockServiceA.withLock(
-        {
-          namespace: 'rbac:role:',
-          key,
-          duplicateMessage: 'dup',
-          busyMessage: 'busy',
+    if (!updatePerm) {
+      updatePerm = await prisma.permission_info.create({
+        data: {
+          permission_name: '更新权限',
+          permission_type: 2,
+          permission_key: 'permissionInfo:update',
+          parent_id: 0,
+          sort: 0,
+          create_at: new Date(),
+          is_del: false,
         },
-        async () => {
-          enteredLockA();
-          // 模拟业务事务在主池继续执行 250ms 后提交
-          await new Promise((r) => setTimeout(r, 250));
-          instanceACommittedAt = Date.now();
-          return 'A-committed';
-        },
-      );
-
-      await lockAEntered;
-
-      // 实例 A 开始停机：立即拒收新连接，但必须等待持锁业务事务完成
-      const endAPromise = poolA.end();
-      await expect(poolA.getConnection()).rejects.toThrow(
-        'Advisory lock pool is closed',
-      );
-
-      // 停机发出 40ms 后，实例 A 仍未提交，此时 MySQL 命名锁必须仍由 A 持有
-      await new Promise((r) => setTimeout(r, 40));
-      const freeWhileDraining = await prisma.$queryRaw<
-        Array<{ free: number | bigint }>
-      >`
-        SELECT IS_FREE_LOCK(${actualLockKey}) AS free
-      `;
-      expect(Number(freeWhileDraining[0]?.free)).toBe(0);
-
-      // 实例 B 并发争抢同一把锁：必须等到 A 提交并释放后才能拿到锁，绝不重叠
-      const taskB = lockServiceB.withLock(
-        {
-          namespace: 'rbac:role:',
-          key,
-          duplicateMessage: 'dup',
-          busyMessage: 'busy',
-        },
-        async () => {
-          instanceBAcquiredAt = Date.now();
-          return 'B-acquired';
-        },
-      );
-
-      const [resA, resB] = await Promise.all([taskA, taskB, endAPromise]);
-      expect(resA).toBe('A-committed');
-      expect(resB).toBe('B-acquired');
-      expect(instanceACommittedAt).toBeGreaterThan(0);
-      expect(instanceBAcquiredAt).toBeGreaterThanOrEqual(instanceACommittedAt);
-
-      // 有界排空超时验证：持锁连接永不归还时，end() 在 drainTimeoutMs 后强拆并报错退出
-      poolTimeout = createMysql2AdvisoryLockPool(
-        buildAdvisoryLockPoolConfig(realDbConfig),
-        { drainTimeoutMs: 200, socketCloseGraceMs: 50 },
-      );
-      const stuckKey = `stuck_drain_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
-      const stuckConn = await poolTimeout.getConnection();
-      await stuckConn.query('SELECT GET_LOCK(?, 3) AS locked', [stuckKey]);
-
-      const drainStart = Date.now();
-      await expect(poolTimeout.end()).rejects.toThrow(
-        /Advisory lock pool drain timed out after 200ms/,
-      );
-      expect(Date.now() - drainStart).toBeLessThan(1_500);
-
-      const freeDeadline = Date.now() + 1_000;
-      let stuckFree = 0;
-      while (Date.now() < freeDeadline) {
-        const rows = await prisma.$queryRaw<Array<{ free: number | bigint }>>`
-          SELECT IS_FREE_LOCK(${stuckKey}) AS free
-        `;
-        stuckFree = Number(rows[0]?.free);
-        if (stuckFree === 1) {
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 15));
-      }
-      expect(stuckFree).toBe(1);
-
-      // 排队等待者场景（含双活跃持有者错峰归还）：
-      // connectionLimit=2，2 个活跃持有者 + 2 个 _connectionQueue 排队等待者；
-      // holder1 先归还触发 nextTick 创建 closedSocket1 并由 microtask 同步置 socket.closed=true，
-      // 紧接着 holder2 归还唤醒 end()：必须以真实 close 事件为准清理完所有占位连接，end() 正常 resolve 绝不抛 PROTOCOL_CONNECTION_LOST
-      poolQueued = createMysql2AdvisoryLockPool({
-        ...buildAdvisoryLockPoolConfig(realDbConfig),
-        connectionLimit: 2,
-        maxIdle: 0,
+        select: { id: true },
       });
-      const [holder1, holder2] = await Promise.all([
-        poolQueued.getConnection(),
-        poolQueued.getConnection(),
-      ]);
-      const queued1 = poolQueued.getConnection();
-      const queued2 = poolQueued.getConnection();
-      queued1.catch(() => undefined);
-      queued2.catch(() => undefined);
-
-      const queuedEndPromise = poolQueued.end();
-      await new Promise((r) => setTimeout(r, 20));
-      await holder1.release();
-      // 让 mysql2 的 process.nextTick 唤醒 queued1 创建 closedSocket1，并在同一 turn 的 microtask 触发 destroy 后再释放 holder2
-      await new Promise<void>((resolve) => {
-        process.nextTick(() => {
-          queueMicrotask(() => {
-            queueMicrotask(() => {
-              void holder2.release();
-              resolve();
-            });
-          });
-        });
-      });
-
-      await expect(queuedEndPromise).resolves.toBeUndefined();
-      await expect(queued1).rejects.toThrow();
-      await expect(queued2).rejects.toThrow();
-    } finally {
-      await poolA.end().catch(() => undefined);
-      await poolB.end().catch(() => undefined);
-      await poolTimeout?.end().catch(() => undefined);
-      await poolQueued?.end().catch(() => undefined);
+      createdPermissionIds.push(updatePerm.id);
     }
+
+    let assignRolePerm = await prisma.permission_info.findFirst({
+      where: {
+        permission_key: 'rolePermissionInfo:savePermission',
+        is_del: false,
+      },
+      select: { id: true },
+    });
+    if (!assignRolePerm) {
+      assignRolePerm = await prisma.permission_info.create({
+        data: {
+          permission_name: '角色授权',
+          permission_type: 2,
+          permission_key: 'rolePermissionInfo:savePermission',
+          parent_id: 0,
+          sort: 0,
+          create_at: new Date(),
+          is_del: false,
+        },
+        select: { id: true },
+      });
+      createdPermissionIds.push(assignRolePerm.id);
+    }
+
+    const now = new Date();
+    // 仅授予 permissionInfo:update + 低危 boundPerm，不含 rolePermissionInfo:savePermission
+    await prisma.user_role_info.create({
+      data: {
+        user_id: limitedAdmin,
+        role_id: editorRole.id,
+        create_at: now,
+        is_del: false,
+      },
+    });
+    await prisma.role_permission_info.createMany({
+      data: [
+        {
+          role_id: editorRole.id,
+          permission_id: updatePerm.id,
+          create_at: now,
+          is_del: false,
+        },
+        {
+          role_id: editorRole.id,
+          permission_id: boundPerm.id,
+          create_at: now,
+          is_del: false,
+        },
+      ],
+    });
+
+    // 1. 试图将已绑定角色的 boundPerm 改名为高危权限键 -> 403 越权拦截
+    await expect(
+      permissionService.update(
+        boundPerm.id,
+        { permission_key: `escalated_admin_${suffix}` },
+        limitedAdmin,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    const unchanged = await prisma.permission_info.findFirst({
+      where: { id: boundPerm.id, is_del: false },
+      select: { permission_key: true },
+    });
+    expect(unchanged?.permission_key).toBe(`bound_low_${suffix}`);
+
+    // 2. 未绑定任何有效角色的草稿权限允许仅凭 permissionInfo:update 改名
+    const renamedUnbound = await permissionService.update(
+      unboundPerm.id,
+      { permission_key: `unbound_renamed_${suffix}` },
+      limitedAdmin,
+    );
+    expect(renamedUnbound.permission_key).toBe(`unbound_renamed_${suffix}`);
+
+    // 3. 补授 rolePermissionInfo:savePermission 后，允许修改已绑定角色的 permission_key
+    await prisma.role_permission_info.create({
+      data: {
+        role_id: editorRole.id,
+        permission_id: assignRolePerm.id,
+        create_at: new Date(),
+        is_del: false,
+      },
+    });
+    const renamedBound = await permissionService.update(
+      boundPerm.id,
+      { permission_key: `bound_authorized_${suffix}` },
+      limitedAdmin,
+    );
+    expect(renamedBound.permission_key).toBe(`bound_authorized_${suffix}`);
   });
 
-  it('空闲连接自动回收在对端忽略半关闭 FIN 时零残留泄漏，且握手期间停机不遗漏存活连接', async () => {
-    const testDbUrl = resolveIsolatedTestDatabaseUrl();
-    const realDbConfig = poolConfigFromUrl(testDbUrl, false);
-    const unhandledErrors: unknown[] = [];
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledErrors.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandledRejection);
+  it('角色权限查询一致性快照：并发删除角色期间要么返回删除前完整权限集，要么返回 404，绝不返回 200 + 空权限列表', async () => {
+    const operatorId = await createIsolatedOperator('role_perm_snapshot');
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
 
-    // 场景 1：allowHalfOpen=true 模拟对端收到客户端 FIN 后不回 FIN 的静默断连，验证 3 轮空闲自动回收零残留
-    const idleProxySockets = new Set<net.Socket>();
-    const idleUpstreamSockets = new Set<net.Socket>();
-    const idleProxyServer = net.createServer(
-      { allowHalfOpen: true },
-      (clientSocket) => {
-        idleProxySockets.add(clientSocket);
-        const upstreamSocket = net.connect(
-          realDbConfig.port,
-          realDbConfig.host,
-        );
-        idleUpstreamSockets.add(upstreamSocket);
-
-        clientSocket.on('data', (chunk) => {
-          if (!upstreamSocket.destroyed) {
-            upstreamSocket.write(chunk);
-          }
-        });
-        // 故意忽略 clientSocket 'end' 事件（不向客户端回发 FIN），复现半关闭连接泄漏场景
-        clientSocket.on('end', () => undefined);
-        upstreamSocket.on('data', (chunk) => {
-          if (!clientSocket.destroyed) {
-            clientSocket.write(chunk);
-          }
-        });
-
-        const cleanup = () => {
-          idleProxySockets.delete(clientSocket);
-          idleUpstreamSockets.delete(upstreamSocket);
-          clientSocket.destroy();
-          upstreamSocket.destroy();
-        };
-        clientSocket.on('close', cleanup);
-        clientSocket.on('error', cleanup);
-        upstreamSocket.on('close', cleanup);
-        upstreamSocket.on('error', cleanup);
-      },
-    );
-
-    // 场景 2：接受 TCP 后挂起 MySQL 握手 greeting，验证握手期并发 end() 不遗漏连接
-    const handshakeProxySockets = new Set<net.Socket>();
-    const handshakeServer = net.createServer((clientSocket) => {
-      handshakeProxySockets.add(clientSocket);
-      const cleanup = () => {
-        handshakeProxySockets.delete(clientSocket);
-        clientSocket.destroy();
-      };
-      clientSocket.on('close', cleanup);
-      clientSocket.on('error', cleanup);
-    });
-
-    await Promise.all([
-      new Promise<void>((resolve) =>
-        idleProxyServer.listen(0, '127.0.0.1', resolve),
-      ),
-      new Promise<void>((resolve) =>
-        handshakeServer.listen(0, '127.0.0.1', resolve),
-      ),
-    ]);
-
-    const idleProxyPort = (idleProxyServer.address() as net.AddressInfo).port;
-    const handshakePort = (handshakeServer.address() as net.AddressInfo).port;
-
-    const idlePool = createMysql2AdvisoryLockPool(
+    const p1 = await permissionService.create(
       {
-        ...buildAdvisoryLockPoolConfig({
-          ...realDbConfig,
-          host: '127.0.0.1',
-          port: idleProxyPort,
-        }),
-        maxIdle: 0,
-        idleTimeout: 50,
+        permission_name: '快照权限1',
+        permission_type: 2,
+        permission_key: `snap_p1_${suffix}`,
       },
-      { socketCloseGraceMs: 80 },
+      operatorId,
     );
-
-    const handshakePool = createMysql2AdvisoryLockPool(
-      buildAdvisoryLockPoolConfig({
-        ...realDbConfig,
-        host: '127.0.0.1',
-        port: handshakePort,
-      }),
-      { socketCloseGraceMs: 80 },
+    const p2 = await permissionService.create(
+      {
+        permission_name: '快照权限2',
+        permission_type: 2,
+        permission_key: `snap_p2_${suffix}`,
+      },
+      operatorId,
     );
+    createdPermissionIds.push(p1.id, p2.id);
 
-    try {
-      // 连续 3 轮各自打开 2 条连接并归还，验证每轮空闲自动回收后代理侧残留连接均回落至 0
-      for (let round = 0; round < 3; round += 1) {
-        const [c1, c2] = await Promise.all([
-          idlePool.getConnection(),
-          idlePool.getConnection(),
-        ]);
-        await Promise.all([c1.query('SELECT 1'), c2.query('SELECT 1')]);
-        expect(idleProxySockets.size).toBe(2);
-        await c1.release();
-        await c2.release();
+    for (let round = 0; round < 5; round += 1) {
+      const role = await roleService.create(
+        { role_name: `snap_role_${suffix}_${round}` },
+        operatorId,
+      );
+      createdRoleIds.push(role.id);
 
-        const reapDeadline = Date.now() + 2_500;
-        while (
-          Date.now() < reapDeadline &&
-          (idleProxySockets.size > 0 || idleUpstreamSockets.size > 0)
-        ) {
-          await new Promise((r) => setTimeout(r, 25));
+      const now = new Date();
+      await prisma.role_permission_info.createMany({
+        data: [
+          {
+            role_id: role.id,
+            permission_id: p1.id,
+            create_at: now,
+            is_del: false,
+          },
+          {
+            role_id: role.id,
+            permission_id: p2.id,
+            create_at: now,
+            is_del: false,
+          },
+        ],
+      });
+
+      const reads = Array.from({ length: 6 }, () =>
+        roleService.findRolePermissions(role.id),
+      );
+      const del = roleService.remove(role.id, operatorId);
+      const settled = await Promise.allSettled([...reads, del]);
+
+      expect(settled[settled.length - 1].status).toBe('fulfilled');
+      for (const readResult of settled.slice(0, -1)) {
+        if (readResult.status === 'fulfilled') {
+          expect(readResult.value.permission_ids).toHaveLength(2);
+        } else {
+          expect(readResult.reason).toBeInstanceOf(NotFoundException);
         }
-        expect(idleProxySockets.size).toBe(0);
-        expect(idleUpstreamSockets.size).toBe(0);
       }
-
-      await idlePool.end();
-
-      // 握手期间并发调用 end()：连接尚未触发 pool 'connection' 事件，停机后仍须全部关闭
-      const pendingHandshake = handshakePool.getConnection();
-      pendingHandshake.catch(() => undefined);
-
-      const connectDeadline = Date.now() + 1_000;
-      while (Date.now() < connectDeadline && handshakeProxySockets.size === 0) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      expect(handshakeProxySockets.size).toBe(1);
-
-      await handshakePool.end();
-      await expect(pendingHandshake).rejects.toThrow();
-
-      // 等待 300ms 确认无任何握手连接残留存活
-      await new Promise((r) => setTimeout(r, 300));
-      expect(handshakeProxySockets.size).toBe(0);
-      expect(unhandledErrors).toEqual([]);
-    } finally {
-      process.off('unhandledRejection', onUnhandledRejection);
-      await idlePool.end().catch(() => undefined);
-      await handshakePool.end().catch(() => undefined);
-      for (const sock of idleProxySockets) {
-        sock.destroy();
-      }
-      for (const sock of idleUpstreamSockets) {
-        sock.destroy();
-      }
-      for (const sock of handshakeProxySockets) {
-        sock.destroy();
-      }
-      await Promise.all([
-        new Promise<void>((resolve) => idleProxyServer.close(() => resolve())),
-        new Promise<void>((resolve) => handshakeServer.close(() => resolve())),
-      ]);
     }
   });
 });

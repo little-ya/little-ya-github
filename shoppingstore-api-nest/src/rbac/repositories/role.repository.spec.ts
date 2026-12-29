@@ -4,25 +4,17 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Prisma } from '../../generated/prisma/client.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
-import type { RbacLockService } from './rbac-lock.service.js';
+import { UNIQUE_WRITE_TX_OPTIONS } from '../../prisma/transaction-lock.util.js';
 import { RoleRepository } from './role.repository.js';
 
-function createPassthroughLock(): RbacLockService {
-  return {
-    withRoleNameLock: vi.fn((_name: string, fn: () => Promise<unknown>) =>
-      fn(),
-    ),
-    withPermissionKeyLock: vi.fn((_key: string, fn: () => Promise<unknown>) =>
-      fn(),
-    ),
-  } as unknown as RbacLockService;
-}
-
 describe('RoleRepository', () => {
-  it('createRole 重名时抛出 409 Conflict（且受有界事务超时保护）', async () => {
+  it('createRole 在同一事务内锁定锚点行，重名时抛出 409 Conflict', async () => {
     const createMock = vi.fn();
+    const queryRawMock = vi.fn().mockResolvedValue([{ id: 1 }]);
     const tx = {
+      $queryRaw: queryRawMock,
       role_info: {
         findFirst: vi.fn().mockResolvedValue({ id: 5 }),
         create: createMock,
@@ -35,15 +27,55 @@ describe('RoleRepository', () => {
       $transaction: transactionMock,
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     await expect(
       repo.createRole({ role_name: '运营', operatorId: 1 }),
     ).rejects.toThrow(ConflictException);
     expect(createMock).not.toHaveBeenCalled();
+    expect(queryRawMock).toHaveBeenCalledTimes(1);
     expect(transactionMock).toHaveBeenCalledWith(
       expect.any(Function),
-      expect.objectContaining({ maxWait: 1_500, timeout: 4_000 }),
+      expect.objectContaining({
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        maxWait: UNIQUE_WRITE_TX_OPTIONS.maxWait,
+        timeout: UNIQUE_WRITE_TX_OPTIONS.timeout,
+      }),
     );
+  });
+
+  it('findRolePermissions 在 RepeatableRead 一致性快照事务内读取角色与权限', async () => {
+    const tx = {
+      role_info: {
+        findFirst: vi.fn().mockResolvedValue({ id: 5 }),
+      },
+      role_permission_info: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            permission_info: {
+              id: 10,
+              permission_name: '角色列表',
+              permission_key: 'roleInfo:getListByPage',
+              permission_type: 1,
+            },
+          },
+        ]),
+      },
+    };
+    const transactionMock = vi.fn((fn: (client: typeof tx) => unknown) =>
+      fn(tx),
+    );
+    const prisma = {
+      $transaction: transactionMock,
+    } as unknown as PrismaService;
+
+    const repo = new RoleRepository(prisma);
+    const res = await repo.findRolePermissions(5);
+
+    expect(res.role_id).toBe(5);
+    expect(res.permission_ids).toEqual([10]);
+    expect(transactionMock).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    });
   });
 
   it('softDeleteRole 级联软删 role_info、user_role_info 与 role_permission_info', async () => {
@@ -67,7 +99,7 @@ describe('RoleRepository', () => {
       $transaction: vi.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     const deleted = await repo.softDeleteRole(7, 1);
 
     expect(deleted).toBe(true);
@@ -116,7 +148,7 @@ describe('RoleRepository', () => {
       $transaction: vi.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     await expect(repo.softDeleteRole(1, 1)).rejects.toThrow(ConflictException);
     expect(tx.role_info.updateMany).not.toHaveBeenCalled();
   });
@@ -129,7 +161,7 @@ describe('RoleRepository', () => {
       $transaction: vi.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     await expect(repo.softDeleteRole(3, 99)).rejects.toThrow(
       UnauthorizedException,
     );
@@ -172,7 +204,7 @@ describe('RoleRepository', () => {
       $transaction: vi.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     const result = await repo.replaceRolePermissions(5, [12, 10], 1);
 
     expect(result.permission_ids).toEqual([10, 12]);
@@ -202,14 +234,11 @@ describe('RoleRepository', () => {
         findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
       },
     };
-    const repo1 = new RoleRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txMissingRole) => unknown) =>
-          fn(txMissingRole),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo1 = new RoleRepository({
+      $transaction: vi.fn((fn: (c: typeof txMissingRole) => unknown) =>
+        fn(txMissingRole),
+      ),
+    } as unknown as PrismaService);
     await expect(repo1.replaceRolePermissions(999, [1], 1)).rejects.toThrow(
       NotFoundException,
     );
@@ -231,14 +260,11 @@ describe('RoleRepository', () => {
         findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
       },
     };
-    const repo2 = new RoleRepository(
-      {
-        $transaction: vi.fn((fn: (c: typeof txInvalidPerm) => unknown) =>
-          fn(txInvalidPerm),
-        ),
-      } as unknown as PrismaService,
-      createPassthroughLock(),
-    );
+    const repo2 = new RoleRepository({
+      $transaction: vi.fn((fn: (c: typeof txInvalidPerm) => unknown) =>
+        fn(txInvalidPerm),
+      ),
+    } as unknown as PrismaService);
     await expect(repo2.replaceRolePermissions(5, [1, 2], 1)).rejects.toThrow(
       BadRequestException,
     );
@@ -274,7 +300,7 @@ describe('RoleRepository', () => {
       $transaction: vi.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     } as unknown as PrismaService;
 
-    const repo = new RoleRepository(prisma, createPassthroughLock());
+    const repo = new RoleRepository(prisma);
     await expect(repo.replaceRolePermissions(1, [], 1)).rejects.toThrow(
       ConflictException,
     );

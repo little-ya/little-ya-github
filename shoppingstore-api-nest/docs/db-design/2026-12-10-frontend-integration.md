@@ -221,9 +221,9 @@
     - `PATCH /admin/permissions/:id`（`permissionInfo:update`，含父级防环 `400`、冲突与防自锁 `409`）；
     - `DELETE /admin/permissions/:id`（`permissionInfo:deleteById`，有子权限或防自锁返 `409`，无子权限级联软删关联 `role_permission_info`）。
 - 前端要改：
-  - PC `RoleInfoList.vue` / `AddRoleInfo.vue` / `EditRoleInfo.vue` / `AuthRole.vue` 切换至 `/admin/roles` 与 `/admin/roles/all` REST 路径及统一分页结构；
+  - PC `RoleInfoList.vue` / `AddRoleInfo.vue` / `EditRoleInfo.vue` / `AuthRole.vue` 切换至 `/admin/roles` 与 `/admin/roles/all` REST 路径及统一分页结构；其中 `EditRoleInfo.vue` 调用 `PATCH /admin/roles/:id` 时仅在路径参数传 `id`，请求体移除 `id`（仅提交 `{ role_name }`，后端已开启白名单严格校验）；
   - `AssignPermission.vue` 切换至 `GET/PUT /admin/roles/:id/permissions`，读取 `data.permission_ids` 回显勾选，提交 `{ permission_ids }` 替代旧拼写 `permisssionIdList`；
-  - `PermissionInfoList.vue` / `EditPermissionInfo.vue` 切换至 `/admin/permissions/tree` 与 `/admin/permissions` REST 路径，排序列字段从 `order` 修正为 `sort`。
+  - `PermissionInfoList.vue` / `EditPermissionInfo.vue` / `AssignPermission.vue` 切换至 `/admin/permissions/tree` 与 `/admin/permissions` REST 路径，排序列字段从 `order` 修正为 `sort`；权限树节点不再返回旧版 `label` / `value` 兼容字段，前端树选择器需改由 `permission_name` / `id` 映射（如 `props: { label: 'permission_name', value: 'id', children: 'children' }`）。
 
 ### 2.10 全后端 API 命名统一为小驼峰（`camelCase`）（联调前专项）
 

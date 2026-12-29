@@ -1,18 +1,22 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
-  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
-import { NESTED_LOCKED_TX_OPTIONS } from '../../prisma/advisory-lock.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import {
+  mapUniqueWriteError,
+  UNIQUE_WRITE_TX_OPTIONS,
+  withAnchorRowLockedTransaction,
+} from '../../prisma/transaction-lock.util.js';
 import {
   PERMISSION_DELETE_PROTECTED_KEYS,
   PERMISSION_UPDATE_PROTECTED_KEYS,
+  ROLE_ASSIGN_PROTECTED_KEY,
 } from '../rbac.constants.js';
-import { RbacLockService } from './rbac-lock.service.js';
 
 export interface PermissionRecord {
   id: number;
@@ -71,14 +75,7 @@ const PERMISSION_SELECT = {
 
 @Injectable()
 export class PermissionRepository {
-  private readonly rbacLock: RbacLockService;
-
-  constructor(
-    private readonly prisma: PrismaService,
-    @Optional() rbacLock?: RbacLockService,
-  ) {
-    this.rbacLock = rbacLock ?? new RbacLockService(prisma);
-  }
+  constructor(private readonly prisma: PrismaService) {}
 
   findAllActive(): Promise<PermissionRecord[]> {
     return this.prisma.permission_info.findMany({
@@ -96,145 +93,147 @@ export class PermissionRepository {
   }
 
   createPermission(input: CreatePermissionInput): Promise<PermissionRecord> {
-    return this.rbacLock.withPermissionKeyLock(input.permission_key, () =>
-      this.prisma.$transaction(
-        async (tx) => {
-          if (input.parent_id > 0) {
-            const lockedParent = await tx.$queryRaw<
-              Array<{ id: number | bigint }>
-            >`
-              SELECT id FROM permission_info WHERE id = ${input.parent_id} AND is_del = 0 FOR SHARE
-            `;
-            if (lockedParent.length === 0) {
-              throw new BadRequestException('父权限不存在');
-            }
+    return withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'permission_info',
+        duplicateMessage: '权限标识已存在',
+        busyMessage: '权限操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        // 锚点行（MIN(id)）已锁定 FOR UPDATE，此处按 id ASC 共享锁校验父权限存在且互斥于并发删除
+        if (input.parent_id > 0) {
+          const lockedParent = await tx.$queryRaw<
+            Array<{ id: number | bigint }>
+          >`
+            SELECT id FROM permission_info WHERE id = ${input.parent_id} AND is_del = 0 FOR SHARE
+          `;
+          if (lockedParent.length === 0) {
+            throw new BadRequestException('父权限不存在');
           }
+        }
 
-          const duplicate = await tx.permission_info.findFirst({
-            where: {
-              permission_key: input.permission_key,
-              is_del: false,
-            },
-            select: { id: true },
-          });
-          if (duplicate) {
-            throw new ConflictException('权限标识已存在');
-          }
+        const duplicate = await tx.permission_info.findFirst({
+          where: {
+            permission_key: input.permission_key,
+            is_del: false,
+          },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new ConflictException('权限标识已存在');
+        }
 
-          return tx.permission_info.create({
-            data: {
-              permission_name: input.permission_name,
-              permission_type: input.permission_type,
-              permission_key: input.permission_key,
-              parent_id: input.parent_id,
-              sort: input.sort,
-              icon: input.icon,
-              route_path: input.route_path,
-              component_path: input.component_path,
-              marks: input.marks,
-              create_at: new Date(),
-              is_del: false,
-              created_by: input.operatorId,
-            },
-            select: PERMISSION_SELECT,
-          });
-        },
-        NESTED_LOCKED_TX_OPTIONS,
-      ),
+        return tx.permission_info.create({
+          data: {
+            permission_name: input.permission_name,
+            permission_type: input.permission_type,
+            permission_key: input.permission_key,
+            parent_id: input.parent_id,
+            sort: input.sort,
+            icon: input.icon,
+            route_path: input.route_path,
+            component_path: input.component_path,
+            marks: input.marks,
+            create_at: new Date(),
+            is_del: false,
+            created_by: input.operatorId,
+          },
+          select: PERMISSION_SELECT,
+        });
+      },
     );
   }
 
-  updatePermission(input: {
+  async updatePermission(input: {
     id: number;
     patch: UpdatePermissionPatch;
     operatorId: number;
   }): Promise<PermissionRecord | null> {
-    const execute = () =>
-      this.prisma.$transaction(
-        async (tx) => {
-          const { id, patch, operatorId } = input;
+    const { id, patch, operatorId } = input;
+    const isUpdatingKey = patch.permission_key !== undefined;
+    const isReparenting = patch.parent_id !== undefined && patch.parent_id > 0;
 
-          if (patch.permission_key !== undefined) {
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          // 严格遵循全局锁序：user_info(operatorId) -> permission_info(id ASC)
+          if (isUpdatingKey) {
             await this.lockActiveOperator(tx, operatorId);
           }
 
           let currentPermissionKey: string;
 
-          if (patch.parent_id !== undefined && patch.parent_id > 0) {
-            // 按 id ASC 锁定所有有效权限行，防止并发改父级形成环（如 A->B 与 B->A 写偏斜）
-            const activeRows = await tx.$queryRaw<
+          if (isReparenting || isUpdatingKey) {
+            // 按 id ASC 锁定全表（含最小 id 锚点行，即使软删亦纳入）以同时保障：
+            // 1) 与 createPermission 锚点行锁严格互斥，杜绝改名并发写重；
+            // 2) 并发改父级防环与双管理员改名受保护权限防自锁；
+            // 3) 与并发 PUT /admin/roles/:id/permissions (FOR SHARE) 互斥，确保已绑定权限改名鉴权无竞态
+            const lockedRows = await tx.$queryRaw<
               Array<{
                 id: number | bigint;
                 parent_id: number | bigint;
                 permission_key: string;
+                is_del?: boolean | number | bigint;
               }>
             >`
-              SELECT id, parent_id, permission_key
+              SELECT id, parent_id, permission_key, is_del
               FROM permission_info
-              WHERE is_del = 0
               ORDER BY id ASC
               FOR UPDATE
             `;
 
             const parentMap = new Map<number, number>();
             const keyMap = new Map<number, string>();
-            for (const row of activeRows) {
+            for (const row of lockedRows) {
+              if (row.is_del) {
+                continue;
+              }
               const rowId = Number(row.id);
               parentMap.set(rowId, Number(row.parent_id));
               keyMap.set(rowId, row.permission_key);
             }
 
-            if (!parentMap.has(id)) {
+            if (!keyMap.has(id)) {
               return null;
             }
-            if (patch.parent_id === id) {
-              throw new BadRequestException('不能将权限设置为自身或子权限的下级');
-            }
-            if (!parentMap.has(patch.parent_id)) {
-              throw new BadRequestException('父权限不存在');
-            }
+            currentPermissionKey = keyMap.get(id)!;
 
-            let cursor: number | undefined = patch.parent_id;
-            const visited = new Set<number>();
-            while (cursor !== undefined && cursor !== 0) {
-              if (cursor === id) {
+            if (isReparenting) {
+              if (patch.parent_id === id) {
                 throw new BadRequestException(
                   '不能将权限设置为自身或子权限的下级',
                 );
               }
-              if (visited.has(cursor)) {
-                // 兼容历史库中与目标节点无关的异常环，避免死循环
-                break;
+              if (!parentMap.has(patch.parent_id!)) {
+                throw new BadRequestException('父权限不存在');
               }
-              visited.add(cursor);
-              cursor = parentMap.get(cursor);
-            }
 
-            currentPermissionKey = keyMap.get(id)!;
+              let cursor: number | undefined = patch.parent_id;
+              const visited = new Set<number>();
+              while (cursor !== undefined && cursor !== 0) {
+                if (cursor === id) {
+                  throw new BadRequestException(
+                    '不能将权限设置为自身或子权限的下级',
+                  );
+                }
+                if (visited.has(cursor)) {
+                  // 兼容历史库中与目标节点无关的异常环，避免死循环
+                  break;
+                }
+                visited.add(cursor);
+                cursor = parentMap.get(cursor);
+              }
+            }
           } else {
-            // 修改 permission_key 时同时按 id ASC 锁定所有受保护权限行，防止双管理员并发改名两条同名受保护权限导致双方失权
-            const lockedRows =
-              patch.permission_key !== undefined
-                ? await tx.$queryRaw<
-                    Array<{ id: number | bigint; permission_key: string }>
-                  >(
-                    Prisma.sql`
-                      SELECT id, permission_key
-                      FROM permission_info
-                      WHERE is_del = 0
-                        AND (id = ${id} OR permission_key IN (${Prisma.join([...PERMISSION_UPDATE_PROTECTED_KEYS])}))
-                      ORDER BY id ASC
-                      FOR UPDATE
-                    `,
-                  )
-                : await tx.$queryRaw<
-                    Array<{ id: number | bigint; permission_key: string }>
-                  >`
-                    SELECT id, permission_key
-                    FROM permission_info
-                    WHERE id = ${id} AND is_del = 0
-                    FOR UPDATE
-                  `;
+            const lockedRows = await tx.$queryRaw<
+              Array<{ id: number | bigint; permission_key: string }>
+            >`
+              SELECT id, permission_key
+              FROM permission_info
+              WHERE id = ${id} AND is_del = 0
+              FOR UPDATE
+            `;
             const targetRow = lockedRows.find((row) => Number(row.id) === id);
             if (!targetRow) {
               return null;
@@ -242,28 +241,36 @@ export class PermissionRepository {
             currentPermissionKey = targetRow.permission_key;
           }
 
-          if (patch.permission_key !== undefined) {
+          if (
+            patch.permission_key !== undefined &&
+            patch.permission_key !== currentPermissionKey
+          ) {
+            // 越权防护：权限已被有效角色绑定时，修改 permission_key 会直接改变既有角色的实际授权能力，
+            // 必须额外校验操作者同时持有角色授权权限（rolePermissionInfo:savePermission）
+            await this.assertOperatorCanRenameBoundPermission(
+              tx,
+              operatorId,
+              id,
+            );
+
             // 仅当原样回传未修改的 permission_key 时跳过判重（兼容历史重复脏数据编辑其他字段）；
             // 一旦字节发生变化，一律交给 MySQL 自身 utf8mb4_general_ci 排序规则判重，避免组合变音符漏检
-            if (patch.permission_key !== currentPermissionKey) {
-              const duplicate = await tx.permission_info.findFirst({
-                where: {
-                  permission_key: patch.permission_key,
-                  is_del: false,
-                  id: { not: id },
-                },
-                select: { id: true },
-              });
-              if (duplicate) {
-                throw new ConflictException('权限标识已存在');
-              }
+            const duplicate = await tx.permission_info.findFirst({
+              where: {
+                permission_key: patch.permission_key,
+                is_del: false,
+                id: { not: id },
+              },
+              select: { id: true },
+            });
+            if (duplicate) {
+              throw new ConflictException('权限标识已存在');
             }
 
             if (
               (PERMISSION_UPDATE_PROTECTED_KEYS as readonly string[]).includes(
                 currentPermissionKey,
-              ) &&
-              patch.permission_key !== currentPermissionKey
+              )
             ) {
               await this.assertPermissionChangeWillNotSelfLock(
                 tx,
@@ -291,18 +298,17 @@ export class PermissionRepository {
             select: PERMISSION_SELECT,
           });
         },
-        input.patch.permission_key !== undefined
-          ? NESTED_LOCKED_TX_OPTIONS
+        isUpdatingKey
+          ? UNIQUE_WRITE_TX_OPTIONS
           : { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
       );
-
-    if (input.patch.permission_key !== undefined) {
-      return this.rbacLock.withPermissionKeyLock(
-        input.patch.permission_key,
-        execute,
+    } catch (error) {
+      mapUniqueWriteError(
+        error,
+        '权限标识已存在',
+        '权限操作请求处理中，请稍后重试',
       );
     }
-    return execute();
   }
 
   softDeletePermission(
@@ -394,6 +400,58 @@ export class PermissionRepository {
     `;
     if (users.length === 0) {
       throw new UnauthorizedException('用户不存在或已被禁用');
+    }
+  }
+
+  private async assertOperatorCanRenameBoundPermission(
+    tx: Prisma.TransactionClient,
+    operatorId: number,
+    targetPermissionId: number,
+  ): Promise<void> {
+    const activeBinding = await tx.role_permission_info.findFirst({
+      where: {
+        permission_id: targetPermissionId,
+        is_del: false,
+        role_info: { is_del: false },
+      },
+      select: { id: true },
+    });
+    if (!activeBinding) {
+      return;
+    }
+
+    const userRoleLinks = await tx.user_role_info.findMany({
+      where: {
+        user_id: operatorId,
+        is_del: false,
+        role_info: { is_del: false },
+      },
+      select: { role_id: true },
+    });
+    const operatorRoleIds = [...new Set(userRoleLinks.map((l) => l.role_id))];
+    if (operatorRoleIds.length === 0) {
+      throw new ForbiddenException('修改已绑定角色的权限标识需要角色授权权限');
+    }
+
+    const assignPerms = await tx.role_permission_info.findMany({
+      where: {
+        role_id: { in: operatorRoleIds },
+        is_del: false,
+        permission_info: {
+          is_del: false,
+          permission_key: ROLE_ASSIGN_PROTECTED_KEY,
+        },
+      },
+      select: {
+        permission_info: { select: { permission_key: true } },
+      },
+    });
+    const hasAssignPermission = assignPerms.some(
+      (item) =>
+        item.permission_info?.permission_key === ROLE_ASSIGN_PROTECTED_KEY,
+    );
+    if (!hasAssignPermission) {
+      throw new ForbiddenException('修改已绑定角色的权限标识需要角色授权权限');
     }
   }
 

@@ -64,11 +64,9 @@ shoppingstore-api-nest/src/rbac/
 │   ├── permission.service.ts             # 权限树与 CRUD 编排、OR 权限校验、parent_id 归一化
 │   └── permission.service.spec.ts
 ├── repositories/
-│   ├── rbac-lock.service.ts              # 基于 MySQL GET_LOCK + WEIGHT_STRING 的通用命名锁（角色名/权限标识并发判重）
-│   ├── rbac-lock.service.spec.ts
 │   ├── role.repository.ts                # role_info / role_permission_info / user_role_info 事务、行锁与差量更新
 │   ├── role.repository.spec.ts
-│   ├── permission.repository.ts          # permission_info 树查询、父级锁与防环、自锁校验、级联软删
+│   ├── permission.repository.ts          # permission_info 树查询、父级锁与防环、已绑定改名鉴权、自锁校验、级联软删
 │   └── permission.repository.spec.ts
 ├── dto/
 │   ├── query-admin-role.dto.ts
@@ -144,13 +142,14 @@ shoppingstore-api-nest/src/rbac/
 - `GET /admin/permissions/tree`：同上，放行持有 `permissionInfo:getPermissionTreeData` 或 `rolePermissionInfo:savePermission` 其一的操作者，否则抛 `403`。
 - 其余接口直接使用 `@Permissions(...)` 声明，由全局 `PermissionsGuard` 拦截。
 
-### 5.2 并发唯一性保护（共享 `AdvisoryLockService` + 独立锁池物理断连兜底）
-因 `role_info.role_name` 与 `permission_info.permission_key` 暂未建 DB 唯一索引，将原 [account-lock.service.ts](../src/auth/account-lock.service.ts) 抽离为全局共享的 [advisory-lock.service.ts](../src/prisma/advisory-lock.service.ts)（由 `PrismaModule` 导出），`AccountLockService` 与 `RbacLockService` 共享同一套并发槽位信号量：
-- **锁池与业务池物理隔离**：真实 MySQL 环境下通过 [prisma.service.ts](../src/prisma/prisma.service.ts) 懒加载独立的 4 连接 `mysql2` 锁连接池（透传 `allowPublicKeyRetrieval: true` 兼容 MySQL 8 `caching_sha2_password`，配置 `maxIdle: 2 / idleTimeout: 30s` 回收空闲连接且不设全局 TCP 空闲 `socketTimeout` 以免持锁写期间被误杀提前放锁）承载 `GET_LOCK` / `RELEASE_LOCK`（同步建池跳过能力探测；通过 `mysql2` 官方 `stream` 工厂从 `net.Socket` 创建时刻起全生命周期跟踪所有连接，对半关闭 `socket.end()` 直接转为 `resetAndDestroy()` / `destroy()` 避免进入 `FIN_WAIT_2` 泄漏，彻底消除空闲自动回收及握手期停机时的 TCP 泄漏；每条物理连接一次性挂载兜底 `error` 监听防未捕获异常；`destroy()` 从池摘除后带错同步直接销毁底层 `net.Socket`，绝不新建辅助 `KILL` 连接并使在途 `query()` 立即 reject；`end()` 先拒收新取锁请求并有界排空 `12s`（大于业务主池 `10s` `socketTimeout`），等待在途持锁业务事务提交/回滚后再关闭锁池并在 `100ms` 宽限后兜底销毁残余 socket，彻底杜绝滚动发布停机期间提前放锁；`getConnection()`、`GET_LOCK`、`RELEASE_LOCK` 挂起均由应用层 `runWithTimeout` + `conn.destroy()` 兜底且迟到连接自动销毁）；同时业务主连接池配置 `connectTimeout: 2s / acquireTimeout: 5s / socketTimeout: 10s / minimumIdle: 0 / idleTimeout: 5s`（`idleTimeout < socketTimeout` 避免空闲连接误触），确保挂起的业务 SQL、`COMMIT` 或 `ROLLBACK` 必在有界时间内由底层 TCP 熔断终止；所有持命名锁的写路径（`RoleRepository.createRole/updateRole`、`PermissionRepository.createPermission/updatePermission`、`AuthService.register`、`UserRepository.createByAdmin/updateByAdmin`）均包在 `NESTED_LOCKED_TX_OPTIONS`（`maxWait: 1.5s / timeout: 4s`）有界事务中，确保写事务提交或回滚结束后才释放命名锁；
-- **三态判断与会话锁防泄漏兜底**：严格区分 `GET_LOCK` 三态（`1` 成功、`0` 竞争返 `409` 并归还连接、`NULL`/异常值销毁物理连接并返 `503`）；业务完成后带 3s 超时执行 `RELEASE_LOCK`，仅返回 `1` 时归还连接，失败/超时/非 `1` 时**立即调用 `conn.destroy()` 物理断开 TCP 连接**；`onModuleDestroy()` 设 `isDestroyed` 关闭守卫，锁池 `end()` 失败记录 `error` 日志且不阻断主连接池 `$disconnect()`；离线单测/E2E（mock `PrismaService`）自动回退事务模拟路径；
-- 进程内按 `namespace + normalizedKey` 串行，全局共享最大 4 并发槽位；
-- MySQL 侧通过 `GET_LOCK(CONCAT(prefix, LEFT(SHA2(WEIGHT_STRING(CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci), 256), 32)), 3)` 对齐 `utf8mb4_general_ci` 排序规则，锁前缀隔离为 `auth:reg:`、`rbac:role:`、`rbac:perm:`，单次请求最多持 1 把命名锁，并兜底捕获 Prisma `P2002` 转 `409 Conflict`；
-- **历史重复 `permission_key` 兼容**：`PATCH /admin/permissions/:id` 仅当未传入 `permission_key` 或传入值与当前值完全一致（`===`）时跳过判重，避免历史库残留重复（如 id=41 与 id=45 均为 `firstPage:getListByPage`）阻断编辑其他字段；一旦 `permission_key` 发生变化（含组合变音符差异），一律交给 MySQL 自身排序规则执行 `id != targetId` 判重，冲突返回 `409`。
+### 5.2 并发唯一性保护（单会话事务内 InnoDB 锚点行锁，零 DDL）
+因 `role_info.role_name`、`permission_info.permission_key` 与 `user_info.account` 暂未建 DB 唯一索引，且双连接命名锁在锁连接意外断开时无法阻断业务连接继续提交，统一通过 [transaction-lock.util.ts](../src/prisma/transaction-lock.util.ts) 将唯一性互斥锁与判重/写入绑定在**同一 InnoDB 数据库事务与同一连接会话**内：
+- **单会话原子性（断连必回滚，零锁泄漏）**：`RoleRepository.createRole/updateRole`、`PermissionRepository.createPermission`、`AuthService.register` 与 `UserRepository.createByAdmin/updateByAdmin`（改账号）在单一 `ReadCommitted` 事务（`maxWait: 2s / timeout: 10s`）内先执行 `SELECT id FROM <table> ORDER BY id ASC LIMIT 1 FOR UPDATE`（不按 `is_del` 过滤，因三张表仅做软删且主键自增，`MIN(id)` 锚点行恒存在且 O(1) 主键定位）后再判重写入；`PermissionRepository.updatePermission`（改 `permission_key`）则先锁 `user_info(operatorId) FOR UPDATE` 再按 `id ASC FOR UPDATE` 锁定 `permission_info` 全表（含最小 `id` 锚点行）。连接断开即由 MySQL 自动回滚事务并释放行锁，物理上杜绝失锁提交与会话锁泄漏；
+- **空表回退与异常映射**：若极端空表（0 行）场景锚点查询返回空，自动回退 `RepeatableRead` 间隙锁并最多重试 3 次 `P2034`/`1213` 死锁；统一捕获 Prisma `P2002` 与 InnoDB `1205`（锁等待超时）转为 `409 Conflict`；
+- **主连接池有界超时**：业务主连接池（`@prisma/adapter-mariadb`）配置 `connectTimeout: 2s / acquireTimeout: 5s / socketTimeout: 10s / minimumIdle: 0 / idleTimeout: 5s`（`idleTimeout < socketTimeout` 避免空闲连接误触），确保挂起的 SQL、`COMMIT` 或 `ROLLBACK` 必在有界时间内由底层 TCP 熔断终止；
+- **历史重复 `permission_key` 兼容**：`PATCH /admin/permissions/:id` 仅当未传入 `permission_key` 或传入值与当前值完全一致（`===`）时跳过判重，避免历史库残留重复（如 id=41 与 id=45 均为 `firstPage:getListByPage`）阻断编辑其他字段；一旦 `permission_key` 发生变化（含组合变音符差异），一律交给 MySQL 自身排序规则执行 `id != targetId` 判重，冲突返回 `409`；
+- **已绑定权限改名越权防护**：`PATCH /admin/permissions/:id` 实质修改 `permission_key` 时，在持有 `user_info(operatorId) FOR UPDATE` 与 `permission_info FOR UPDATE`（互斥于并发角色授权 `FOR SHARE`）期间，检查目标权限是否被任意未软删角色有效绑定；若已绑定，则同事务校验操作者必须同时持有 `rolePermissionInfo:savePermission`，否则返回 `403 Forbidden`。
+- **角色权限查询一致性快照**：`GET /admin/roles/:id/permissions` 在单个 `RepeatableRead` 只读事务内读取角色存在性与绑定权限，杜绝并发删角色期间返回 `200 + []`。
 
 ### 5.3 事务行锁顺序与并发互斥
 所有多表事务统一采用 `ReadCommitted` 隔离级别，行锁顺序严格遵循：**`user_info(operatorId)`（仅防自锁写事务） → `role_info`（`id ASC`） → `permission_info`（`id ASC`） → 关联表**。该锁序与 `UserRepository` 的 `user_info → role_info(FOR SHARE, id ASC) → user_role_info` 完全同向，既消除 AB-BA 死锁，又彻底防止单管理员与双管理员并发写偏斜：
@@ -216,7 +215,7 @@ shoppingstore-api-nest/src/rbac/
 
 ### 测试分层
 1. **单元测试（`pnpm test`）**：
-   - `build-admin-permission-tree.spec.ts`、`rbac-lock.service.spec.ts`、`role.repository.spec.ts`、`permission.repository.spec.ts`、`role.service.spec.ts`、`permission.service.spec.ts`。
+   - `transaction-lock.util.spec.ts`、`prisma.service.spec.ts`、`build-admin-permission-tree.spec.ts`、`role.repository.spec.ts`、`permission.repository.spec.ts`、`role.service.spec.ts`、`permission.service.spec.ts`。
 2. **离线 E2E 测试（`pnpm test:e2e`）**：
    - 新增 `test/rbac.e2e-spec.ts`；更新 `test/swagger.e2e-spec.ts`。
 3. **真实 MySQL InnoDB 并发集成测试（`pnpm test:concurrency`）**：
@@ -231,6 +230,6 @@ shoppingstore-api-nest/src/rbac/
 ## 8. 风险、取舍与回滚
 
 - **跨模块角色删除与用户绑定的并发互斥**：`UserRepository.createByAdmin` 与 `UserRepository.replaceUserRoles` 均已升级为 `SELECT ... FROM role_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与 `DELETE /admin/roles/:id` 的 `FOR UPDATE` 同向锁序互斥，杜绝写入指向已软删角色的残留绑定行。
-- **MySQL 命名锁与连接隔离**：`AccountLockService` 与 `RbacLockService` 共享全局 `AdvisoryLockService` 的 4 并发槽位与独立 4 连接锁池，释放异常/超时时直接物理 `conn.destroy()`，杜绝连接池自死锁与会话级命名锁泄漏；单机多实例同样生效（MySQL 实例级锁）。
+- **单会话事务内行锁（替代独立命名锁池）**：所有唯一性写操作均在单一 InnoDB 事务内通过主键最小锚点行 `FOR UPDATE` 互斥（空表自动回退 `RepeatableRead` + 死锁重试），锁与事务同生共死，彻底消除双连接断连提交重复数据与会话锁泄漏；单机多实例均生效。
 - **无缓存实时查库**：权限变更与角色删除立即在下次请求生效，无需缓存失效机制；当前 RBAC 表仅几十行，实测延迟可忽略。
 - **回滚方案**：本模块完全零 DDL，且与现有路由零冲突；回滚只需撤销对应提交，数据库无任何不可逆状态变更。

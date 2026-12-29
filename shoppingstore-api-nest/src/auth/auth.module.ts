@@ -3,7 +3,6 @@ import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { AccountLockService } from './account-lock.service.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
@@ -29,7 +28,6 @@ import { PasswordService } from './password.service.js';
   controllers: [AuthController],
   providers: [
     PasswordService,
-    AccountLockService,
     AuthService,
     JwtStrategy,
     {
@@ -41,6 +39,6 @@ import { PasswordService } from './password.service.js';
       useClass: PermissionsGuard,
     },
   ],
-  exports: [AuthService, PasswordService, AccountLockService],
+  exports: [AuthService, PasswordService],
 })
 export class AuthModule {}

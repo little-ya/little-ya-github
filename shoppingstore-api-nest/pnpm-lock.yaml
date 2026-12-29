@@ -56,9 +56,6 @@ importers:
       multer:
         specifier: ^2.5.0
         version: 2.5.0
-      mysql2:
-        specifier: ^3.27.0
-        version: 3.27.0(@types/node@24.19.4)
       nodemailer:
         specifier: ^11.4.1
         version: 11.4.1
@@ -2388,12 +2385,6 @@ packages:
 
   mysql2@3.24.4:
     resolution: {integrity: sha512-A2olluVlj0mvgyIRRISMEzXc51m+21mRtcMVjJyIpt2GG98+XrC9m9HzsqcMsX2LcnfccJvY5NB22g8fENBnOA==, tarball: https://registry.npmmirror.com/mysql2/-/mysql2-3.24.4.tgz}
-    engines: {node: '>= 8.0'}
-    peerDependencies:
-      '@types/node': '>= 8'
-
-  mysql2@3.27.0:
-    resolution: {integrity: sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw==, tarball: https://registry.npmmirror.com/mysql2/-/mysql2-3.27.0.tgz}
     engines: {node: '>= 8.0'}
     peerDependencies:
       '@types/node': '>= 8'
@@ -5202,16 +5193,6 @@ snapshots:
       long: 5.3.2
       lru.min: 1.1.5
       named-placeholders: 1.1.6
-      sql-escaper: 1.10.3
-
-  mysql2@3.27.0(@types/node@24.19.4):
-    dependencies:
-      '@types/node': 24.19.4
-      aws-ssl-profiles: 1.1.2
-      generate-function: 2.3.1
-      iconv-lite: 0.7.3
-      long: 5.3.2
-      lru.min: 1.1.5
       sql-escaper: 1.10.3
 
   named-placeholders@1.1.6:

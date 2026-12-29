@@ -306,11 +306,9 @@ describe('User Module (e2e)', () => {
       $queryRaw: vi.fn(async (sqlObj: unknown, ...rest: unknown[]) => {
         const sql = getSqlText(sqlObj);
         const values = getSqlValues(sqlObj, rest);
-        if (sql.includes('GET_LOCK')) {
-          return [{ locked: 1 }];
-        }
-        if (sql.includes('RELEASE_LOCK')) {
-          return [{ released: 1 }];
+        if (sql.includes('FROM user_info') && sql.includes('LIMIT 1')) {
+          const minUser = [...users].sort((a, b) => a.id - b.id)[0];
+          return minUser ? [{ id: minUser.id }] : [];
         }
         if (sql.includes('FROM user_info')) {
           const userId = Number(values[0]);

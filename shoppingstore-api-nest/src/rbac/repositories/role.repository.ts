@@ -3,12 +3,11 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
-  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
-import { NESTED_LOCKED_TX_OPTIONS } from '../../prisma/advisory-lock.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { withAnchorRowLockedTransaction } from '../../prisma/transaction-lock.util.js';
 import type {
   RolePermissionsResponseDto,
   RolePermissionSummaryDto,
@@ -18,7 +17,6 @@ import {
   ROLE_ASSIGN_PROTECTED_KEY,
   ROLE_DELETE_PROTECTED_KEYS,
 } from '../rbac.constants.js';
-import { RbacLockService } from './rbac-lock.service.js';
 
 export interface RoleRecord {
   id: number;
@@ -49,14 +47,7 @@ interface RawPermissionRow {
 
 @Injectable()
 export class RoleRepository {
-  private readonly rbacLock: RbacLockService;
-
-  constructor(
-    private readonly prisma: PrismaService,
-    @Optional() rbacLock?: RbacLockService,
-  ) {
-    this.rbacLock = rbacLock ?? new RbacLockService(prisma);
-  }
+  constructor(private readonly prisma: PrismaService) {}
 
   async findPage(
     filter: RolePageFilter,
@@ -101,29 +92,32 @@ export class RoleRepository {
     role_name: string;
     operatorId: number;
   }): Promise<RoleRecord> {
-    return this.rbacLock.withRoleNameLock(input.role_name, () =>
-      this.prisma.$transaction(
-        async (tx) => {
-          const existing = await tx.role_info.findFirst({
-            where: { role_name: input.role_name, is_del: false },
-            select: { id: true },
-          });
-          if (existing) {
-            throw new ConflictException('角色名称已存在');
-          }
+    return withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'role_info',
+        duplicateMessage: '角色名称已存在',
+        busyMessage: '角色操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        const existing = await tx.role_info.findFirst({
+          where: { role_name: input.role_name, is_del: false },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new ConflictException('角色名称已存在');
+        }
 
-          return tx.role_info.create({
-            data: {
-              role_name: input.role_name,
-              create_at: new Date(),
-              is_del: false,
-              created_by: input.operatorId,
-            },
-            select: ROLE_SELECT,
-          });
-        },
-        NESTED_LOCKED_TX_OPTIONS,
-      ),
+        return tx.role_info.create({
+          data: {
+            role_name: input.role_name,
+            create_at: new Date(),
+            is_del: false,
+            created_by: input.operatorId,
+          },
+          select: ROLE_SELECT,
+        });
+      },
     );
   }
 
@@ -132,44 +126,48 @@ export class RoleRepository {
     role_name: string;
     operatorId: number;
   }): Promise<RoleRecord | null> {
-    return this.rbacLock.withRoleNameLock(input.role_name, () =>
-      this.prisma.$transaction(
-        async (tx) => {
-          const locked = await this.lockActiveRole(tx, input.id);
-          if (!locked) {
-            return null;
-          }
+    return withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'role_info',
+        duplicateMessage: '角色名称已存在',
+        busyMessage: '角色操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        // 锚点行（MIN(id)）已先锁定，此处按 id ASC 继续锁定目标行，与删除/授权事务同向无死锁
+        const locked = await this.lockActiveRole(tx, input.id);
+        if (!locked) {
+          return null;
+        }
 
-          const duplicate = await tx.role_info.findFirst({
-            where: {
-              role_name: input.role_name,
-              is_del: false,
-              id: { not: input.id },
-            },
-            select: { id: true },
-          });
-          if (duplicate) {
-            throw new ConflictException('角色名称已存在');
-          }
+        const duplicate = await tx.role_info.findFirst({
+          where: {
+            role_name: input.role_name,
+            is_del: false,
+            id: { not: input.id },
+          },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new ConflictException('角色名称已存在');
+        }
 
-          const updated = await tx.role_info.updateMany({
-            where: { id: input.id, is_del: false },
-            data: {
-              role_name: input.role_name,
-              updated_by: input.operatorId,
-            },
-          });
-          if (updated.count === 0) {
-            return null;
-          }
+        const updated = await tx.role_info.updateMany({
+          where: { id: input.id, is_del: false },
+          data: {
+            role_name: input.role_name,
+            updated_by: input.operatorId,
+          },
+        });
+        if (updated.count === 0) {
+          return null;
+        }
 
-          return tx.role_info.findFirst({
-            where: { id: input.id, is_del: false },
-            select: ROLE_SELECT,
-          });
-        },
-        NESTED_LOCKED_TX_OPTIONS,
-      ),
+        return tx.role_info.findFirst({
+          where: { id: input.id, is_del: false },
+          select: ROLE_SELECT,
+        });
+      },
     );
   }
 
@@ -238,55 +236,61 @@ export class RoleRepository {
   async findRolePermissions(
     roleId: number,
   ): Promise<RolePermissionsResponseDto> {
-    const role = await this.prisma.role_info.findFirst({
-      where: { id: roleId, is_del: false },
-      select: { id: true },
-    });
-    if (!role) {
-      throw new NotFoundException('角色不存在');
-    }
+    // 使用 RepeatableRead 一致性快照事务，避免角色存在性校验与权限列表查询之间并发软删导致返回 200 + 空数组
+    return this.prisma.$transaction(
+      async (tx) => {
+        const role = await tx.role_info.findFirst({
+          where: { id: roleId, is_del: false },
+          select: { id: true },
+        });
+        if (!role) {
+          throw new NotFoundException('角色不存在');
+        }
 
-    const links = await this.prisma.role_permission_info.findMany({
-      where: {
-        role_id: roleId,
-        is_del: false,
-        permission_info: { is_del: false },
-      },
-      select: {
-        permission_info: {
-          select: {
-            id: true,
-            permission_name: true,
-            permission_key: true,
-            permission_type: true,
+        const links = await tx.role_permission_info.findMany({
+          where: {
+            role_id: roleId,
+            is_del: false,
+            permission_info: { is_del: false },
           },
-        },
+          select: {
+            permission_info: {
+              select: {
+                id: true,
+                permission_name: true,
+                permission_key: true,
+                permission_type: true,
+              },
+            },
+          },
+          orderBy: [{ permission_id: 'asc' }, { id: 'asc' }],
+        });
+
+        const seen = new Set<number>();
+        const permissions: RolePermissionSummaryDto[] = [];
+
+        for (const link of links) {
+          const perm = link.permission_info;
+          if (!perm || seen.has(perm.id)) {
+            continue;
+          }
+          seen.add(perm.id);
+          permissions.push({
+            id: perm.id,
+            permission_name: perm.permission_name,
+            permission_key: perm.permission_key,
+            permission_type: perm.permission_type,
+          });
+        }
+
+        return {
+          role_id: roleId,
+          permission_ids: permissions.map((item) => item.id),
+          permissions,
+        };
       },
-      orderBy: [{ permission_id: 'asc' }, { id: 'asc' }],
-    });
-
-    const seen = new Set<number>();
-    const permissions: RolePermissionSummaryDto[] = [];
-
-    for (const link of links) {
-      const perm = link.permission_info;
-      if (!perm || seen.has(perm.id)) {
-        continue;
-      }
-      seen.add(perm.id);
-      permissions.push({
-        id: perm.id,
-        permission_name: perm.permission_name,
-        permission_key: perm.permission_key,
-        permission_type: perm.permission_type,
-      });
-    }
-
-    return {
-      role_id: roleId,
-      permission_ids: permissions.map((item) => item.id),
-      permissions,
-    };
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   replaceRolePermissions(

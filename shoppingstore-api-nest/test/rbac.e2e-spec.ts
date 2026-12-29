@@ -325,11 +325,17 @@ describe('RBAC Management Module (e2e)', () => {
         const sql = getSqlText(sqlObj);
         const values = getSqlValues(sqlObj, rest);
 
-        if (sql.includes('GET_LOCK')) {
-          return [{ locked: 1, lockKey: 'mock:lock' }];
+        if (sql.includes('FROM user_info') && sql.includes('LIMIT 1')) {
+          const minUser = [...users].sort((a, b) => a.id - b.id)[0];
+          return minUser ? [{ id: minUser.id }] : [];
         }
-        if (sql.includes('RELEASE_LOCK')) {
-          return [{ released: 1 }];
+        if (sql.includes('FROM role_info') && sql.includes('LIMIT 1')) {
+          const minRole = [...roles].sort((a, b) => a.id - b.id)[0];
+          return minRole ? [{ id: minRole.id }] : [];
+        }
+        if (sql.includes('FROM permission_info') && sql.includes('LIMIT 1')) {
+          const minPerm = [...permissions].sort((a, b) => a.id - b.id)[0];
+          return minPerm ? [{ id: minPerm.id }] : [];
         }
         if (sql.includes('FROM user_info WHERE id =')) {
           const id = Number(values[0]);
@@ -400,6 +406,21 @@ describe('RBAC Management Module (e2e)', () => {
               permission_name: p.permission_name,
               permission_key: p.permission_key,
               permission_type: p.permission_type,
+            }));
+        }
+        if (
+          sql.includes('FROM permission_info') &&
+          sql.includes('ORDER BY id ASC') &&
+          !sql.includes('WHERE')
+        ) {
+          return permissions
+            .slice()
+            .sort((a, b) => a.id - b.id)
+            .map((p) => ({
+              id: p.id,
+              parent_id: p.parent_id,
+              permission_key: p.permission_key,
+              is_del: p.is_del,
             }));
         }
         if (
@@ -637,6 +658,33 @@ describe('RBAC Management Module (e2e)', () => {
         },
       },
       role_permission_info: {
+        findFirst: async ({
+          where,
+        }: {
+          where: {
+            permission_id?: number;
+            is_del?: boolean;
+            role_info?: { is_del?: boolean };
+          };
+        }) => {
+          return (
+            rolePermissions.find((rp) => {
+              if (
+                where.permission_id !== undefined &&
+                rp.permission_id !== where.permission_id
+              )
+                return false;
+              if (where.is_del !== undefined && rp.is_del !== where.is_del)
+                return false;
+              if (where.role_info?.is_del !== undefined) {
+                const role = roles.find((r) => r.id === rp.role_id);
+                if (!role || role.is_del !== where.role_info.is_del)
+                  return false;
+              }
+              return true;
+            }) ?? null
+          );
+        },
         findMany: async ({
           where,
         }: {
@@ -1188,6 +1236,58 @@ describe('RBAC Management Module (e2e)', () => {
         .delete(`/admin/permissions/${dirId}`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
+
+      // 权限隔离：仅有 permissionInfo:update、无 rolePermissionInfo:savePermission 的操作者，
+      // 试图修改已绑定角色的权限标识(12)必须被 403 拦截，防止越权提权
+      const nowDate = new Date('2026-12-29T00:00:00Z');
+      roles.push({
+        id: 20,
+        role_name: '仅改权限角色',
+        create_at: nowDate,
+        update_at: null,
+        is_del: false,
+        created_by: 1,
+        updated_by: null,
+        deleted_by: null,
+      });
+      users.push({
+        id: 20,
+        account: 'perm_editor_only',
+        password: users[0].password,
+        nick_name: '仅改权限管理员',
+        avatar: '',
+        telephone: '',
+        email: '',
+        is_del: false,
+      });
+      userRoles.push({
+        id: 99,
+        user_id: 20,
+        role_id: 20,
+        create_at: nowDate,
+        is_del: false,
+        created_by: 1,
+        deleted_by: null,
+      });
+      rolePermissions.push({
+        id: 99,
+        role_id: 20,
+        permission_id: 9, // permissionInfo:update
+        create_at: nowDate,
+        is_del: false,
+        created_by: 1,
+        deleted_by: null,
+      });
+      const permEditorLogin = await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ account: 'perm_editor_only', password: 'Pass1234!' })
+        .expect(200);
+      const permEditorToken = permEditorLogin.body.data.accessToken as string;
+      await request(app.getHttpServer())
+        .patch('/admin/permissions/12')
+        .set('Authorization', `Bearer ${permEditorToken}`)
+        .send({ permission_key: 'rolePermissionInfo:savePermission' })
+        .expect(403);
 
       // 删除普通业务按钮(12)级联清理 role_permission_info
       await request(app.getHttpServer())
