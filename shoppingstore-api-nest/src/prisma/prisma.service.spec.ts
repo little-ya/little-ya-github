@@ -4,6 +4,7 @@ import {
   ADVISORY_LOCK_CONNECT_TIMEOUT_MS,
   ADVISORY_LOCK_IDLE_TIMEOUT_MS,
   ADVISORY_LOCK_POOL_CONNECTION_LIMIT,
+  ADVISORY_LOCK_POOL_DRAIN_TIMEOUT_MS,
   ADVISORY_LOCK_POOL_MAX_IDLE,
   APP_POOL_ACQUIRE_TIMEOUT_MS,
   APP_POOL_CONNECT_TIMEOUT_MS,
@@ -53,6 +54,10 @@ describe('PrismaService pool config & shutdown guard', () => {
     expect(lockPool.idleTimeout).toBe(ADVISORY_LOCK_IDLE_TIMEOUT_MS);
     expect(lockPool.waitForConnections).toBe(true);
     expect('socketTimeout' in lockPool).toBe(false);
+    // 停机排空超时必须大于业务主池 socketTimeout，保证持锁写事务结束或熔断前不提前放锁
+    expect(ADVISORY_LOCK_POOL_DRAIN_TIMEOUT_MS).toBeGreaterThan(
+      APP_POOL_SOCKET_TIMEOUT_MS,
+    );
   });
 
   it('getAdvisoryLockPool 同步创建原生 mysql2 池不发探测查询，且 onModuleDestroy 后拒绝新建', async () => {

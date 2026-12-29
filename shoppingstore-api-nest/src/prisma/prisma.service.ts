@@ -1,4 +1,4 @@
-import type { Socket } from 'node:net';
+import net, { type Socket } from 'node:net';
 import {
   Injectable,
   Logger,
@@ -44,11 +44,21 @@ export const ADVISORY_LOCK_POOL_CONNECTION_LIMIT = 4;
 export const ADVISORY_LOCK_POOL_MAX_IDLE = 2;
 export const ADVISORY_LOCK_CONNECT_TIMEOUT_MS = 2_000;
 export const ADVISORY_LOCK_IDLE_TIMEOUT_MS = 30_000;
+// 停机排空超时必须大于业务主池 socketTimeout（10s），
+// 确保在途持锁写事务提交/回滚或被主池 TCP 超时熔断后才释放命名锁，杜绝滚动发布期间互斥失效
+export const ADVISORY_LOCK_POOL_DRAIN_TIMEOUT_MS = 12_000;
 export const ADVISORY_LOCK_POOL_END_TIMEOUT_MS = 3_000;
 export const ADVISORY_LOCK_POOL_SOCKET_CLOSE_GRACE_MS = 100;
 
+export interface AdvisoryLockPoolLifecycleOptions {
+  drainTimeoutMs?: number;
+  endTimeoutMs?: number;
+  socketCloseGraceMs?: number;
+}
+
 interface Mysql2InternalConnection {
   stream?: Socket;
+  _fatalError?: unknown;
   on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
   once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
 }
@@ -134,27 +144,56 @@ function forceDestroyMysql2Connection(
   reason: string,
 ): void {
   attachErrorGuardOnce(guarded, rawConn);
-  poolConn.destroy();
-  // 传入非 ECONNRESET 错误销毁底层 TCP socket：
-  // 既立刻终止半关闭/黑洞 TCP 连接，又触发 BaseConnection._handleNetworkError -> _notifyError，
-  // 使仍在途的 poolConn.query() Promise 立即 reject 而不会永久挂起
-  if (rawConn?.stream && !rawConn.stream.destroyed) {
-    rawConn.stream.destroy(new Error(reason));
+  if (rawConn?.stream) {
+    // 1. 若 socket 尚未销毁，先直接发送 TCP RST（或未建连时 destroy），在半关闭前切断本地与对端会话；
+    if (!rawConn.stream.destroyed) {
+      hardDestroySocket(rawConn.stream);
+    }
+    // 2. 即使对端先发 FIN 经 socket.end 拦截已同步置 stream.destroyed=true，
+    //    只要 BaseConnection 尚未进入 fatalError，仍须触发 _handleNetworkError -> _notifyError，
+    //    确保在途 poolConn.query() 立刻 reject 而不会在 poolConn.destroy() 置 _closing=true 后永久挂起
+    if (!rawConn._fatalError) {
+      rawConn.stream.emit('error', new Error(reason));
+    }
   }
+  poolConn.destroy();
+}
+
+function hardDestroySocket(socket: Socket): void {
+  if (socket.destroyed) {
+    return;
+  }
+  // 已建连或处于 FIN_WAIT_2 半关闭态时优先使用 resetAndDestroy 发送 TCP RST，
+  // 立即终止对端与本地会话；握手未完成（connecting）或已关闭态则直接 destroy() 避免挂等 connect
+  if (
+    !socket.connecting &&
+    socket.readyState !== 'closed' &&
+    typeof socket.resetAndDestroy === 'function'
+  ) {
+    try {
+      socket.resetAndDestroy();
+      return;
+    } catch {
+      // 回退至普通 destroy()
+    }
+  }
+  socket.destroy();
 }
 
 async function waitForSocketsClosedOrForceDestroy(
-  liveRawConnections: Set<Mysql2InternalConnection>,
+  liveSockets: Set<Socket>,
+  closedSockets: WeakSet<Socket>,
   graceMs: number,
+  forceImmediately = false,
 ): Promise<void> {
   const openStreams: Socket[] = [];
-  for (const rawConn of liveRawConnections) {
-    if (rawConn.stream && !rawConn.stream.destroyed) {
-      openStreams.push(rawConn.stream);
+  for (const socket of liveSockets) {
+    if (!closedSockets.has(socket)) {
+      openStreams.push(socket);
     }
   }
   if (openStreams.length === 0) {
-    liveRawConnections.clear();
+    liveSockets.clear();
     return;
   }
 
@@ -181,50 +220,149 @@ async function waitForSocketsClosedOrForceDestroy(
     const timer = setTimeout(finish, graceMs);
     timer.unref();
     for (const stream of openStreams) {
-      if (stream.destroyed) {
+      if (closedSockets.has(stream)) {
         onClose();
       } else {
         stream.once('close', onClose);
+        if (forceImmediately) {
+          hardDestroySocket(stream);
+        }
       }
     }
   });
 
-  for (const rawConn of liveRawConnections) {
-    if (rawConn.stream && !rawConn.stream.destroyed) {
-      rawConn.stream.destroy(new Error('Advisory lock pool ended'));
-    }
+  for (const socket of liveSockets) {
+    // 无参强拆避免在已关闭/握手失败连接上重复触发 EventEmitter error 事件
+    hardDestroySocket(socket);
   }
-  liveRawConnections.clear();
+  liveSockets.clear();
 }
 
 /**
  * 基于 mysql2 创建独立的命名锁连接池：
  * - 纯懒建连且跳过任何能力探测查询；
  * - 不设全局 TCP 空闲超时，持锁执行业务写期间绝不提前放锁；
- * - destroy() 直接从池摘除连接并带错同步销毁底层 net.Socket，彻底规避 mariadb@3.5.4
- *   在途查询 destroy() 新建辅助 KILL 连接导致挂死泄漏及 1094 未捕获拒绝崩溃的问题，
- *   并确保在途 query Promise 立即 reject；
- * - end() 强拆活跃连接并在 COM_QUIT 宽限后兜底销毁残余空闲 socket，避免停机 FD 泄漏。
+ * - 通过官方 stream 工厂从 net.Socket 创建时刻起全生命周期跟踪所有连接（覆盖握手、活跃、空闲回收、停机），
+ *   对半关闭 socket.end() 直接转为 resetAndDestroy()/destroy() 避免进入 FIN_WAIT_2 泄漏，彻底杜绝空闲回收及握手停机时的 TCP 泄漏；
+ * - destroy() 直接从池摘除连接并带错同步销毁底层 net.Socket，零辅助 KILL 连接且使在途 query Promise 立即 reject；
+ * - end() 先拒收新取锁请求并有界排空活跃持锁连接，等待在途业务事务提交/回滚后再关闭锁池与残余 socket。
  */
 export function createMysql2AdvisoryLockPool(
   config: Mysql2PoolOptions,
+  lifecycleOptions?: AdvisoryLockPoolLifecycleOptions,
 ): AdvisoryLockPool {
-  const pool: Mysql2Pool = mysql2.createPool(config);
+  const drainTimeoutMs =
+    lifecycleOptions?.drainTimeoutMs ?? ADVISORY_LOCK_POOL_DRAIN_TIMEOUT_MS;
+  const endTimeoutMs =
+    lifecycleOptions?.endTimeoutMs ?? ADVISORY_LOCK_POOL_END_TIMEOUT_MS;
+  const socketCloseGraceMs =
+    lifecycleOptions?.socketCloseGraceMs ??
+    ADVISORY_LOCK_POOL_SOCKET_CLOSE_GRACE_MS;
+
   const activeConnections = new Set<AdvisoryLockConnection>();
-  const liveRawConnections = new Set<Mysql2InternalConnection>();
+  const liveSockets = new Set<Socket>();
+  const establishedSockets = new WeakSet<Socket>();
+  const closedSockets = new WeakSet<Socket>();
   const errorGuardedConnections = new WeakSet<object>();
   let ended = false;
+  let endTask: Promise<void> | undefined;
+  let onActiveDrained: (() => void) | undefined;
+
+  const notifyDrainIfEmpty = () => {
+    if (activeConnections.size === 0 && onActiveDrained) {
+      const resolve = onActiveDrained;
+      onActiveDrained = undefined;
+      resolve();
+    }
+  };
+
+  const host = config.host ?? '127.0.0.1';
+  const port = config.port ?? 3306;
+  const enableKeepAlive = config.enableKeepAlive !== false;
+  const keepAliveInitialDelay = config.keepAliveInitialDelay ?? 0;
+
+  const createTrackedSocket = (): Socket => {
+    if (ended) {
+      const closedSocket = new net.Socket();
+      liveSockets.add(closedSocket);
+      closedSocket.on('error', () => undefined);
+      closedSocket.once('close', () => {
+        closedSockets.add(closedSocket);
+        liveSockets.delete(closedSocket);
+      });
+      queueMicrotask(() => {
+        if (!closedSocket.destroyed) {
+          closedSocket.destroy();
+        }
+      });
+      return closedSocket;
+    }
+
+    const socket = net.connect(port, host);
+    socket.setNoDelay(true);
+    if (enableKeepAlive) {
+      socket.on('connect', () => {
+        socket.setKeepAlive(true, keepAliveInitialDelay);
+      });
+    }
+
+    liveSockets.add(socket);
+    socket.on('error', () => undefined);
+    socket.once('close', () => {
+      closedSockets.add(socket);
+      liveSockets.delete(socket);
+    });
+
+    // mysql2 客户端仅在 BaseConnection.close()（含空闲回收与异常关连）中调用 stream.end()；
+    // 若先发 FIN 进入 FIN_WAIT_2，对端不回 FIN 时连后续 resetAndDestroy 也无法发 RST（macOS/BSD 协议栈），
+    // 因此直接将 stream.end() 转为 hardDestroySocket()（已建连即发 TCP RST），彻底杜绝空闲回收连接泄漏
+    socket.end = (() => {
+      hardDestroySocket(socket);
+      return socket;
+    }) as Socket['end'];
+
+    return socket;
+  };
+
+  const pool: Mysql2Pool = mysql2.createPool({
+    ...config,
+    stream: createTrackedSocket,
+  });
 
   pool.on('connection', (rawPoolConn: unknown) => {
     const rawConn = rawPoolConn as Mysql2InternalConnection;
-    liveRawConnections.add(rawConn);
     attachErrorGuardOnce(errorGuardedConnections, rawConn);
-    const untrack = () => {
-      liveRawConnections.delete(rawConn);
-    };
-    rawConn.once?.('end', untrack);
-    rawConn.stream?.once?.('close', untrack);
+    if (rawConn.stream) {
+      establishedSockets.add(rawConn.stream);
+    }
   });
+
+  const waitForActiveConnectionsDrained = async (): Promise<boolean> => {
+    if (activeConnections.size === 0) {
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (drained: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        if (onActiveDrained === handleDrained) {
+          onActiveDrained = undefined;
+        }
+        resolve(drained);
+      };
+      const handleDrained = () => finish(true);
+      onActiveDrained = handleDrained;
+      const timer = setTimeout(() => finish(false), drainTimeoutMs);
+      timer.unref();
+      if (activeConnections.size === 0) {
+        finish(true);
+      }
+    });
+  };
 
   return {
     async getConnection(): Promise<AdvisoryLockConnection> {
@@ -242,10 +380,7 @@ export function createMysql2AdvisoryLockPool(
         );
         throw new Error('Advisory lock pool is closed');
       }
-      if (rawConn) {
-        liveRawConnections.add(rawConn);
-        attachErrorGuardOnce(errorGuardedConnections, rawConn);
-      }
+      attachErrorGuardOnce(errorGuardedConnections, rawConn);
 
       let closedOrReleased = false;
 
@@ -267,9 +402,11 @@ export function createMysql2AdvisoryLockPool(
               errorGuardedConnections,
               'Advisory lock pool is closed',
             );
+            notifyDrainIfEmpty();
             return;
           }
           poolConn.release();
+          notifyDrainIfEmpty();
         },
         destroy(): void {
           if (closedOrReleased) {
@@ -283,6 +420,7 @@ export function createMysql2AdvisoryLockPool(
             errorGuardedConnections,
             'Advisory lock connection destroyed',
           );
+          notifyDrainIfEmpty();
         },
       };
 
@@ -290,49 +428,94 @@ export function createMysql2AdvisoryLockPool(
       return wrapped;
     },
 
-    async end(): Promise<void> {
-      ended = true;
-      // 停机时先直接强拆仍在途的锁连接，避免 pool.end() 等待挂起连接卡死优雅关闭
-      for (const conn of activeConnections) {
-        try {
-          conn.destroy();
-        } catch {
-          // 忽略单条连接销毁异常，确保其余连接与池继续关闭
-        }
+    end(): Promise<void> {
+      if (endTask) {
+        return endTask;
       }
-      activeConnections.clear();
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const endPromise = pool.end();
-      // 防止超时后 pool.end() 延迟 reject 触发 unhandledRejection
-      endPromise.catch(() => undefined);
-      try {
-        await Promise.race([
-          endPromise,
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              reject(
-                new Error(
-                  `Advisory lock pool end timed out after ${ADVISORY_LOCK_POOL_END_TIMEOUT_MS}ms`,
-                ),
-              );
-            }, ADVISORY_LOCK_POOL_END_TIMEOUT_MS);
-            timeoutHandle.unref();
-          }),
-        ]);
-      } finally {
-        if (timeoutHandle) {
-          clearTimeout(timeoutHandle);
+      ended = true;
+      endTask = (async () => {
+        // 1. 先拒收新取锁请求，有界排空仍在途的持锁连接，等待业务事务提交或回滚后再释放锁池
+        const drained = await waitForActiveConnectionsDrained();
+        const forcedActiveCount = activeConnections.size;
+        if (!drained && forcedActiveCount > 0) {
+          for (const conn of activeConnections) {
+            try {
+              conn.destroy();
+            } catch {
+              // 忽略单条连接销毁异常，确保其余连接与池继续关闭
+            }
+          }
+          activeConnections.clear();
         }
-        // mysql2 pool.end() 发送 COM_QUIT 后立刻 resolve 且不关闭底层 socket；
-        // 短等待服务端正常断连后强拆残余 socket，防止黑洞场景下空闲 FD 泄漏
-        if (liveRawConnections.size > 0) {
+
+        // 2. 循环终止所有尚未完成握手的 socket（含排空期间由 _connectionQueue 连续唤醒生成的占位 socket）
+        //    并等待其真正触发 close 事件（以 closedSockets 为准，不依赖同步置位的 socket.closed）从连接池摘除，
+        //    避免 pool.end() 将 COM_QUIT 排在挂起握手之后报错退出
+        const attemptedPendingSockets = new WeakSet<Socket>();
+        while (true) {
+          const pendingHandshakeSockets = new Set<Socket>();
+          for (const socket of liveSockets) {
+            if (
+              !establishedSockets.has(socket) &&
+              !closedSockets.has(socket) &&
+              !attemptedPendingSockets.has(socket)
+            ) {
+              attemptedPendingSockets.add(socket);
+              pendingHandshakeSockets.add(socket);
+            }
+          }
+          if (pendingHandshakeSockets.size === 0) {
+            break;
+          }
           await waitForSocketsClosedOrForceDestroy(
-            liveRawConnections,
-            ADVISORY_LOCK_POOL_SOCKET_CLOSE_GRACE_MS,
+            pendingHandshakeSockets,
+            closedSockets,
+            socketCloseGraceMs,
+            true,
           );
         }
-      }
+
+        // 3. 关闭连接池并在短宽限后强拆所有残余 socket（含 COM_QUIT 黑洞空闲连接）
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        const endPromise = pool.end();
+        // 防止超时后 pool.end() 延迟 reject 触发 unhandledRejection
+        endPromise.catch(() => undefined);
+        try {
+          await Promise.race([
+            endPromise,
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(() => {
+                reject(
+                  new Error(
+                    `Advisory lock pool end timed out after ${endTimeoutMs}ms`,
+                  ),
+                );
+              }, endTimeoutMs);
+              timeoutHandle.unref();
+            }),
+          ]);
+        } finally {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+          }
+          if (liveSockets.size > 0) {
+            await waitForSocketsClosedOrForceDestroy(
+              liveSockets,
+              closedSockets,
+              socketCloseGraceMs,
+            );
+          }
+        }
+
+        if (!drained && forcedActiveCount > 0) {
+          throw new Error(
+            `Advisory lock pool drain timed out after ${drainTimeoutMs}ms; force-destroyed ${forcedActiveCount} active connection(s)`,
+          );
+        }
+      })();
+
+      return endTask;
     },
   };
 }

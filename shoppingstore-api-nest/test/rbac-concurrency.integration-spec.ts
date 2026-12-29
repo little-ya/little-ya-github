@@ -13,6 +13,7 @@ import { AdvisoryLockService } from '../src/prisma/advisory-lock.service.js';
 import { parseLocalDatabaseUrl } from '../src/prisma/database-url.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import {
+  type AdvisoryLockPool,
   buildAdvisoryLockPoolConfig,
   createMysql2AdvisoryLockPool,
   poolConfigFromUrl,
@@ -659,8 +660,12 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     process.on('unhandledRejection', onUnhandledRejection);
 
     // 启动透明 TCP 代理连接真实 MySQL，用于对“已发出的 RELEASE_LOCK / 挂起查询 / COM_QUIT”注入黑洞与真实 MySQL 1094 ERR 包
-    let faultMode: 'blackhole' | 'err1094' | 'hang_query' | 'blackhole_quit' =
-      'blackhole';
+    let faultMode:
+      | 'blackhole'
+      | 'err1094'
+      | 'hang_query'
+      | 'peer_fin_query'
+      | 'blackhole_quit' = 'blackhole';
     let totalAcceptedConnections = 0;
     const activeProxySockets = new Set<net.Socket>();
     const activeUpstreamSockets = new Set<net.Socket>();
@@ -710,6 +715,12 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
         }
         if (faultMode === 'hang_query' && text.includes('hang_me')) {
           dropServerResponses = true;
+          return;
+        }
+        if (faultMode === 'peer_fin_query' && text.includes('fin_me')) {
+          dropServerResponses = true;
+          // 对端直接发送 TCP FIN，验证 EOF 触发 socket.end() 后并发 conn.destroy() 仍使在途 query 立刻 reject
+          clientSocket.end();
           return;
         }
         // MySQL COM_QUIT 数据包：长度=1, seq=0, command=0x01
@@ -882,6 +893,19 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
       expect(Date.now() - startedAt).toBeLessThan(1_000);
       await waitForProxySocketsClosed();
 
+      // 场景 3b：在途查询遭遇对端 TCP FIN 与 conn.destroy() 竞态 -> query Promise 仍立即 reject，绝不挂死
+      faultMode = 'peer_fin_query';
+      const finConn = await proxyLockPool.getConnection();
+      const finStart = Date.now();
+      const finQuery = finConn.query("SELECT 'fin_me' AS v");
+      // 提前挂载 noop catch，避免在 await setTimeout 期间同步 reject 触发 PromiseRejectionHandledWarning
+      finQuery.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 10));
+      finConn.destroy();
+      await expect(finQuery).rejects.toThrow();
+      expect(Date.now() - finStart).toBeLessThan(1_000);
+      await waitForProxySocketsClosed();
+
       // 场景 4：空闲连接在 COM_QUIT 黑洞场景下调用 end() -> 宽限期后强拆残余空闲 TCP socket，且后续 getConnection 立即报错
       faultMode = 'blackhole_quit';
       const idleConn = await proxyLockPool.getConnection();
@@ -1023,5 +1047,330 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
       where: { role_id: targetRole.id, is_del: false },
     });
     expect(danglingCount).toBe(0);
+  });
+
+  it('服务停机排空保护：end() 期间不提前释放活跃命名锁，等待在途事务提交后再放锁，且超时有界', async () => {
+    const testDbUrl = resolveIsolatedTestDatabaseUrl();
+    const realDbConfig = poolConfigFromUrl(testDbUrl, false);
+    const poolA = createMysql2AdvisoryLockPool(
+      buildAdvisoryLockPoolConfig(realDbConfig),
+    );
+    const poolB = createMysql2AdvisoryLockPool(
+      buildAdvisoryLockPoolConfig(realDbConfig),
+    );
+    const lockServiceA = new AdvisoryLockService({
+      getAdvisoryLockPool: async () => poolA,
+    } as unknown as PrismaService);
+    const lockServiceB = new AdvisoryLockService({
+      getAdvisoryLockPool: async () => poolB,
+    } as unknown as PrismaService);
+
+    const key = `shutdown_drain_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+    const lockKeyRows = await prisma.$queryRaw<Array<{ lockKey: string }>>`
+      SELECT CONCAT(
+        'rbac:role:',
+        LEFT(
+          SHA2(
+            WEIGHT_STRING(
+              CAST(${key} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
+            ),
+            256
+          ),
+          32
+        )
+      ) AS lockKey
+    `;
+    const actualLockKey = lockKeyRows[0].lockKey;
+
+    let instanceACommittedAt = 0;
+    let instanceBAcquiredAt = 0;
+    let enteredLockA!: () => void;
+    const lockAEntered = new Promise<void>((resolve) => {
+      enteredLockA = resolve;
+    });
+    let poolTimeout: AdvisoryLockPool | undefined;
+    let poolQueued: AdvisoryLockPool | undefined;
+
+    try {
+      const taskA = lockServiceA.withLock(
+        {
+          namespace: 'rbac:role:',
+          key,
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => {
+          enteredLockA();
+          // 模拟业务事务在主池继续执行 250ms 后提交
+          await new Promise((r) => setTimeout(r, 250));
+          instanceACommittedAt = Date.now();
+          return 'A-committed';
+        },
+      );
+
+      await lockAEntered;
+
+      // 实例 A 开始停机：立即拒收新连接，但必须等待持锁业务事务完成
+      const endAPromise = poolA.end();
+      await expect(poolA.getConnection()).rejects.toThrow(
+        'Advisory lock pool is closed',
+      );
+
+      // 停机发出 40ms 后，实例 A 仍未提交，此时 MySQL 命名锁必须仍由 A 持有
+      await new Promise((r) => setTimeout(r, 40));
+      const freeWhileDraining = await prisma.$queryRaw<
+        Array<{ free: number | bigint }>
+      >`
+        SELECT IS_FREE_LOCK(${actualLockKey}) AS free
+      `;
+      expect(Number(freeWhileDraining[0]?.free)).toBe(0);
+
+      // 实例 B 并发争抢同一把锁：必须等到 A 提交并释放后才能拿到锁，绝不重叠
+      const taskB = lockServiceB.withLock(
+        {
+          namespace: 'rbac:role:',
+          key,
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => {
+          instanceBAcquiredAt = Date.now();
+          return 'B-acquired';
+        },
+      );
+
+      const [resA, resB] = await Promise.all([taskA, taskB, endAPromise]);
+      expect(resA).toBe('A-committed');
+      expect(resB).toBe('B-acquired');
+      expect(instanceACommittedAt).toBeGreaterThan(0);
+      expect(instanceBAcquiredAt).toBeGreaterThanOrEqual(instanceACommittedAt);
+
+      // 有界排空超时验证：持锁连接永不归还时，end() 在 drainTimeoutMs 后强拆并报错退出
+      poolTimeout = createMysql2AdvisoryLockPool(
+        buildAdvisoryLockPoolConfig(realDbConfig),
+        { drainTimeoutMs: 200, socketCloseGraceMs: 50 },
+      );
+      const stuckKey = `stuck_drain_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+      const stuckConn = await poolTimeout.getConnection();
+      await stuckConn.query('SELECT GET_LOCK(?, 3) AS locked', [stuckKey]);
+
+      const drainStart = Date.now();
+      await expect(poolTimeout.end()).rejects.toThrow(
+        /Advisory lock pool drain timed out after 200ms/,
+      );
+      expect(Date.now() - drainStart).toBeLessThan(1_500);
+
+      const freeDeadline = Date.now() + 1_000;
+      let stuckFree = 0;
+      while (Date.now() < freeDeadline) {
+        const rows = await prisma.$queryRaw<Array<{ free: number | bigint }>>`
+          SELECT IS_FREE_LOCK(${stuckKey}) AS free
+        `;
+        stuckFree = Number(rows[0]?.free);
+        if (stuckFree === 1) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(stuckFree).toBe(1);
+
+      // 排队等待者场景（含双活跃持有者错峰归还）：
+      // connectionLimit=2，2 个活跃持有者 + 2 个 _connectionQueue 排队等待者；
+      // holder1 先归还触发 nextTick 创建 closedSocket1 并由 microtask 同步置 socket.closed=true，
+      // 紧接着 holder2 归还唤醒 end()：必须以真实 close 事件为准清理完所有占位连接，end() 正常 resolve 绝不抛 PROTOCOL_CONNECTION_LOST
+      poolQueued = createMysql2AdvisoryLockPool({
+        ...buildAdvisoryLockPoolConfig(realDbConfig),
+        connectionLimit: 2,
+        maxIdle: 0,
+      });
+      const [holder1, holder2] = await Promise.all([
+        poolQueued.getConnection(),
+        poolQueued.getConnection(),
+      ]);
+      const queued1 = poolQueued.getConnection();
+      const queued2 = poolQueued.getConnection();
+      queued1.catch(() => undefined);
+      queued2.catch(() => undefined);
+
+      const queuedEndPromise = poolQueued.end();
+      await new Promise((r) => setTimeout(r, 20));
+      await holder1.release();
+      // 让 mysql2 的 process.nextTick 唤醒 queued1 创建 closedSocket1，并在同一 turn 的 microtask 触发 destroy 后再释放 holder2
+      await new Promise<void>((resolve) => {
+        process.nextTick(() => {
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              void holder2.release();
+              resolve();
+            });
+          });
+        });
+      });
+
+      await expect(queuedEndPromise).resolves.toBeUndefined();
+      await expect(queued1).rejects.toThrow();
+      await expect(queued2).rejects.toThrow();
+    } finally {
+      await poolA.end().catch(() => undefined);
+      await poolB.end().catch(() => undefined);
+      await poolTimeout?.end().catch(() => undefined);
+      await poolQueued?.end().catch(() => undefined);
+    }
+  });
+
+  it('空闲连接自动回收在对端忽略半关闭 FIN 时零残留泄漏，且握手期间停机不遗漏存活连接', async () => {
+    const testDbUrl = resolveIsolatedTestDatabaseUrl();
+    const realDbConfig = poolConfigFromUrl(testDbUrl, false);
+    const unhandledErrors: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledErrors.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    // 场景 1：allowHalfOpen=true 模拟对端收到客户端 FIN 后不回 FIN 的静默断连，验证 3 轮空闲自动回收零残留
+    const idleProxySockets = new Set<net.Socket>();
+    const idleUpstreamSockets = new Set<net.Socket>();
+    const idleProxyServer = net.createServer(
+      { allowHalfOpen: true },
+      (clientSocket) => {
+        idleProxySockets.add(clientSocket);
+        const upstreamSocket = net.connect(
+          realDbConfig.port,
+          realDbConfig.host,
+        );
+        idleUpstreamSockets.add(upstreamSocket);
+
+        clientSocket.on('data', (chunk) => {
+          if (!upstreamSocket.destroyed) {
+            upstreamSocket.write(chunk);
+          }
+        });
+        // 故意忽略 clientSocket 'end' 事件（不向客户端回发 FIN），复现半关闭连接泄漏场景
+        clientSocket.on('end', () => undefined);
+        upstreamSocket.on('data', (chunk) => {
+          if (!clientSocket.destroyed) {
+            clientSocket.write(chunk);
+          }
+        });
+
+        const cleanup = () => {
+          idleProxySockets.delete(clientSocket);
+          idleUpstreamSockets.delete(upstreamSocket);
+          clientSocket.destroy();
+          upstreamSocket.destroy();
+        };
+        clientSocket.on('close', cleanup);
+        clientSocket.on('error', cleanup);
+        upstreamSocket.on('close', cleanup);
+        upstreamSocket.on('error', cleanup);
+      },
+    );
+
+    // 场景 2：接受 TCP 后挂起 MySQL 握手 greeting，验证握手期并发 end() 不遗漏连接
+    const handshakeProxySockets = new Set<net.Socket>();
+    const handshakeServer = net.createServer((clientSocket) => {
+      handshakeProxySockets.add(clientSocket);
+      const cleanup = () => {
+        handshakeProxySockets.delete(clientSocket);
+        clientSocket.destroy();
+      };
+      clientSocket.on('close', cleanup);
+      clientSocket.on('error', cleanup);
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve) =>
+        idleProxyServer.listen(0, '127.0.0.1', resolve),
+      ),
+      new Promise<void>((resolve) =>
+        handshakeServer.listen(0, '127.0.0.1', resolve),
+      ),
+    ]);
+
+    const idleProxyPort = (idleProxyServer.address() as net.AddressInfo).port;
+    const handshakePort = (handshakeServer.address() as net.AddressInfo).port;
+
+    const idlePool = createMysql2AdvisoryLockPool(
+      {
+        ...buildAdvisoryLockPoolConfig({
+          ...realDbConfig,
+          host: '127.0.0.1',
+          port: idleProxyPort,
+        }),
+        maxIdle: 0,
+        idleTimeout: 50,
+      },
+      { socketCloseGraceMs: 80 },
+    );
+
+    const handshakePool = createMysql2AdvisoryLockPool(
+      buildAdvisoryLockPoolConfig({
+        ...realDbConfig,
+        host: '127.0.0.1',
+        port: handshakePort,
+      }),
+      { socketCloseGraceMs: 80 },
+    );
+
+    try {
+      // 连续 3 轮各自打开 2 条连接并归还，验证每轮空闲自动回收后代理侧残留连接均回落至 0
+      for (let round = 0; round < 3; round += 1) {
+        const [c1, c2] = await Promise.all([
+          idlePool.getConnection(),
+          idlePool.getConnection(),
+        ]);
+        await Promise.all([c1.query('SELECT 1'), c2.query('SELECT 1')]);
+        expect(idleProxySockets.size).toBe(2);
+        await c1.release();
+        await c2.release();
+
+        const reapDeadline = Date.now() + 2_500;
+        while (
+          Date.now() < reapDeadline &&
+          (idleProxySockets.size > 0 || idleUpstreamSockets.size > 0)
+        ) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(idleProxySockets.size).toBe(0);
+        expect(idleUpstreamSockets.size).toBe(0);
+      }
+
+      await idlePool.end();
+
+      // 握手期间并发调用 end()：连接尚未触发 pool 'connection' 事件，停机后仍须全部关闭
+      const pendingHandshake = handshakePool.getConnection();
+      pendingHandshake.catch(() => undefined);
+
+      const connectDeadline = Date.now() + 1_000;
+      while (Date.now() < connectDeadline && handshakeProxySockets.size === 0) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(handshakeProxySockets.size).toBe(1);
+
+      await handshakePool.end();
+      await expect(pendingHandshake).rejects.toThrow();
+
+      // 等待 300ms 确认无任何握手连接残留存活
+      await new Promise((r) => setTimeout(r, 300));
+      expect(handshakeProxySockets.size).toBe(0);
+      expect(unhandledErrors).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      await idlePool.end().catch(() => undefined);
+      await handshakePool.end().catch(() => undefined);
+      for (const sock of idleProxySockets) {
+        sock.destroy();
+      }
+      for (const sock of idleUpstreamSockets) {
+        sock.destroy();
+      }
+      for (const sock of handshakeProxySockets) {
+        sock.destroy();
+      }
+      await Promise.all([
+        new Promise<void>((resolve) => idleProxyServer.close(() => resolve())),
+        new Promise<void>((resolve) => handshakeServer.close(() => resolve())),
+      ]);
+    }
   });
 });
