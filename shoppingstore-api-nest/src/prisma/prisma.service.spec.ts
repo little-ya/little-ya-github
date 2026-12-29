@@ -1,8 +1,20 @@
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from './prisma.service.js';
+import {
+  ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS,
+  ADVISORY_LOCK_CONNECT_TIMEOUT_MS,
+  ADVISORY_LOCK_POOL_CONNECTION_LIMIT,
+  APP_POOL_ACQUIRE_TIMEOUT_MS,
+  APP_POOL_CONNECT_TIMEOUT_MS,
+  APP_POOL_IDLE_TIMEOUT_SECONDS,
+  APP_POOL_SOCKET_TIMEOUT_MS,
+  buildAdvisoryLockPoolConfig,
+  buildAppPoolConfig,
+  poolConfigFromUrl,
+  PrismaService,
+} from './prisma.service.js';
 
-describe('PrismaService shutdown guard', () => {
+describe('PrismaService pool config & shutdown guard', () => {
   function createService() {
     const config = new ConfigService({
       DATABASE_URL: 'mysql://nest_app:secret@127.0.0.1:3306/shopping_store',
@@ -18,8 +30,34 @@ describe('PrismaService shutdown guard', () => {
     vi.restoreAllMocks();
   });
 
-  it('onModuleDestroy 后拒绝重新创建锁连接池，避免优雅关闭阶段泄漏连接', async () => {
+  it('业务主池配置有界 socketTimeout 且 idleTimeout 小于 socketTimeout，锁池不设 socketTimeout', () => {
+    const base = poolConfigFromUrl(
+      'mysql://nest_app:secret@127.0.0.1:3306/shopping_store',
+      false,
+    );
+    const appPool = buildAppPoolConfig(base);
+    expect(appPool.connectTimeout).toBe(APP_POOL_CONNECT_TIMEOUT_MS);
+    expect(appPool.acquireTimeout).toBe(APP_POOL_ACQUIRE_TIMEOUT_MS);
+    expect(appPool.socketTimeout).toBe(APP_POOL_SOCKET_TIMEOUT_MS);
+    expect(appPool.minimumIdle).toBe(0);
+    expect(appPool.idleTimeout).toBe(APP_POOL_IDLE_TIMEOUT_SECONDS);
+    expect(appPool.idleTimeout * 1000).toBeLessThan(appPool.socketTimeout);
+
+    const lockPool = buildAdvisoryLockPoolConfig(base);
+    expect(lockPool.connectionLimit).toBe(ADVISORY_LOCK_POOL_CONNECTION_LIMIT);
+    expect(lockPool.connectTimeout).toBe(ADVISORY_LOCK_CONNECT_TIMEOUT_MS);
+    expect(lockPool.acquireTimeout).toBe(ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS);
+    expect(lockPool.minimumIdle).toBe(0);
+    expect('socketTimeout' in lockPool).toBe(false);
+  });
+
+  it('getAdvisoryLockPool 同步创建原生池不发探测查询，且 onModuleDestroy 后拒绝新建', async () => {
     const { service } = createService();
+
+    // 不依赖真实 MySQL 服务：原生 mariadb.createPool + minimumIdle: 0 同步返回池对象，无 SELECT VERSION() 阻塞
+    const pool = await service.getAdvisoryLockPool();
+    expect(typeof pool.getConnection).toBe('function');
+    expect(typeof pool.end).toBe('function');
 
     await service.onModuleDestroy();
 
@@ -28,35 +66,24 @@ describe('PrismaService shutdown guard', () => {
     );
   });
 
-  it('onModuleDestroy 区分初始化失败（warn）与 dispose 失败（error），且不阻断主连接池断开', async () => {
-    const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  it('onModuleDestroy 在锁池关闭失败时记录 error 日志，且不阻断主连接池断开', async () => {
     const errorSpy = vi
       .spyOn(Logger.prototype, 'error')
       .mockImplementation(() => {});
 
-    // 1) 初始化失败 -> 记录 warn 并继续 $disconnect
-    const { service: s1, disconnectSpy: d1 } = createService();
+    const { service, disconnectSpy } = createService();
     (
-      s1 as unknown as { advisoryLockAdapterPromise?: Promise<unknown> }
-    ).advisoryLockAdapterPromise = Promise.reject(new Error('connect refused'));
-    await s1.onModuleDestroy();
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('connect refused'),
-    );
-    expect(errorSpy).not.toHaveBeenCalled();
-    expect(d1).toHaveBeenCalledTimes(1);
+      service as unknown as {
+        advisoryLockPool?: { end: () => Promise<void> };
+      }
+    ).advisoryLockPool = {
+      end: vi.fn().mockRejectedValue(new Error('pool close failed')),
+    };
 
-    // 2) dispose 失败 -> 记录 error 并继续 $disconnect
-    const { service: s2, disconnectSpy: d2 } = createService();
-    (
-      s2 as unknown as { advisoryLockAdapterPromise?: Promise<unknown> }
-    ).advisoryLockAdapterPromise = Promise.resolve({
-      dispose: vi.fn().mockRejectedValue(new Error('pool close failed')),
-    });
-    await s2.onModuleDestroy();
+    await service.onModuleDestroy();
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('pool close failed'),
     );
-    expect(d2).toHaveBeenCalledTimes(1);
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -355,4 +355,66 @@ describe('RbacLockService & shared AdvisoryLockService', () => {
       ),
     ).resolves.toBe('recovered');
   });
+
+  it('持锁业务事务因底层 socketTimeout 终止时，严格在业务终止后才释放命名锁并释放槽位', async () => {
+    const events: string[] = [];
+    const makeConn = () => ({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('GET_LOCK')) {
+          events.push('get_lock');
+          return [{ locked: 1, lockKey: 'rbac:role:tx_err' }];
+        }
+        events.push('release_lock');
+        return [{ released: 1 }];
+      }),
+      release: vi.fn(),
+      destroy: vi.fn(),
+    });
+
+    const prismaWithPool = {
+      getAdvisoryLockPool: vi.fn().mockResolvedValue({
+        getConnection: vi.fn(async () => makeConn()),
+      }),
+    } as unknown as PrismaService;
+
+    const advisoryLock = new AdvisoryLockService(prismaWithPool);
+
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'commit_timeout',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => {
+          events.push('tx_start');
+          await new Promise((r) => setTimeout(r, 20));
+          events.push('tx_socket_timeout_abort');
+          throw new Error('ER_SOCKET_TIMEOUT: commit aborted');
+        },
+      ),
+    ).rejects.toThrow('ER_SOCKET_TIMEOUT');
+
+    // 验证严格顺序：先取锁 -> 业务事务彻底终止 -> 再释放命名锁，绝不提前放锁
+    expect(events).toEqual([
+      'get_lock',
+      'tx_start',
+      'tx_socket_timeout_abort',
+      'release_lock',
+    ]);
+
+    // 槽位已归还，后续请求可立即执行
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'commit_timeout',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => 'next-ok',
+      ),
+    ).resolves.toBe('next-ok');
+  });
 });
