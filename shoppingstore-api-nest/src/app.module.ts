@@ -14,6 +14,7 @@ import { OrderModule } from './order/order.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductModule } from './product/product.module.js';
 import { QueueModule } from './queue/queue.module.js';
+import { RbacModule } from './rbac/rbac.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UserModule } from './user/user.module.js';
 
@@ -31,6 +32,7 @@ import { UserModule } from './user/user.module.js';
     AddressModule,
     OrderModule,
     UserModule,
+    RbacModule,
   ],
   controllers: [AppController],
   providers: [

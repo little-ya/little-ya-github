@@ -31,7 +31,18 @@ INSERT INTO permission_info (id, permission_name, permission_type, permission_ke
   (14, '新增用户', 2, 'userInfo:add', NULL, NULL, NULL, 12, 32, NULL, NOW()),
   (15, '更新用户与上传头像', 2, 'userInfo:update', NULL, NULL, NULL, 12, 33, NULL, NOW()),
   (16, '删除用户', 2, 'userInfo:deleteById', NULL, NULL, NULL, 12, 34, NULL, NOW()),
-  (17, '分配用户角色', 2, 'userRoleInfo:saveRoleData', NULL, NULL, NULL, 12, 35, NULL, NOW());
+  (17, '分配用户角色', 2, 'userRoleInfo:saveRoleData', NULL, NULL, NULL, 12, 35, NULL, NOW()),
+  (18, '角色管理', 1, 'role:menu', 'Avatar', '/role', NULL, 0, 40, '演示菜单根节点', NOW()),
+  (19, '查询角色列表与详情', 2, 'roleInfo:getListByPage', NULL, NULL, NULL, 18, 41, NULL, NOW()),
+  (20, '新增角色', 2, 'roleInfo:add', NULL, NULL, NULL, 18, 42, NULL, NOW()),
+  (21, '更新角色', 2, 'roleInfo:update', NULL, NULL, NULL, 18, 43, NULL, NOW()),
+  (22, '删除角色', 2, 'roleInfo:deleteById', NULL, NULL, NULL, 18, 44, NULL, NOW()),
+  (23, '分配角色权限', 2, 'rolePermissionInfo:savePermission', NULL, NULL, NULL, 18, 45, NULL, NOW()),
+  (24, '权限管理', 1, 'permission:menu', 'Key', '/permission', NULL, 0, 50, '演示菜单根节点', NOW()),
+  (25, '查询权限树与详情', 2, 'permissionInfo:getPermissionTreeData', NULL, NULL, NULL, 24, 51, NULL, NOW()),
+  (26, '新增权限', 2, 'permissionInfo:add', NULL, NULL, NULL, 24, 52, NULL, NOW()),
+  (27, '更新权限', 2, 'permissionInfo:update', NULL, NULL, NULL, 24, 53, NULL, NOW()),
+  (28, '删除权限', 2, 'permissionInfo:deleteById', NULL, NULL, NULL, 24, 54, NULL, NOW());
 
 INSERT INTO role_permission_info (role_id, permission_id, create_at) VALUES
   (1, 1, NOW()),
@@ -50,7 +61,18 @@ INSERT INTO role_permission_info (role_id, permission_id, create_at) VALUES
   (1, 14, NOW()),
   (1, 15, NOW()),
   (1, 16, NOW()),
-  (1, 17, NOW());
+  (1, 17, NOW()),
+  (1, 18, NOW()),
+  (1, 19, NOW()),
+  (1, 20, NOW()),
+  (1, 21, NOW()),
+  (1, 22, NOW()),
+  (1, 23, NOW()),
+  (1, 24, NOW()),
+  (1, 25, NOW()),
+  (1, 26, NOW()),
+  (1, 27, NOW()),
+  (1, 28, NOW());
 
 -- 3. 演示用户（脱敏占位信息）
 INSERT INTO user_info (id, account, password, nick_name, avatar, telephone, email, create_at) VALUES

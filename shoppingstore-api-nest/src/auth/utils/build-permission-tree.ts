@@ -1,27 +1,39 @@
-export interface PermissionRow {
+export interface PermissionTreeBaseRow {
   id: number;
+  parent_id: number | null;
+  sort: number;
+}
+
+export interface PermissionRow extends PermissionTreeBaseRow {
   permission_name: string;
   permission_type: number;
   permission_key: string;
   icon: string | null;
   route_path: string | null;
   component_path: string | null;
-  parent_id: number | null;
-  sort: number;
 }
+
+export type GenericPermissionTreeNode<T extends PermissionTreeBaseRow> = T & {
+  children: Array<GenericPermissionTreeNode<T>>;
+};
 
 export interface PermissionTreeNode extends PermissionRow {
   children: PermissionTreeNode[];
 }
 
-function compareNodes(a: PermissionTreeNode, b: PermissionTreeNode): number {
+function compareNodes<T extends PermissionTreeBaseRow>(
+  a: GenericPermissionTreeNode<T>,
+  b: GenericPermissionTreeNode<T>,
+): number {
   if (a.sort !== b.sort) {
     return a.sort - b.sort;
   }
   return a.id - b.id;
 }
 
-function sortRecursively(nodes: PermissionTreeNode[]): void {
+function sortRecursively<T extends PermissionTreeBaseRow>(
+  nodes: Array<GenericPermissionTreeNode<T>>,
+): void {
   nodes.sort(compareNodes);
   for (const node of nodes) {
     if (node.children.length > 0) {
@@ -30,10 +42,10 @@ function sortRecursively(nodes: PermissionTreeNode[]): void {
   }
 }
 
-export function buildPermissionTree(
-  rows: PermissionRow[],
-): PermissionTreeNode[] {
-  const nodeMap = new Map<number, PermissionTreeNode>();
+export function buildPermissionTree<
+  T extends PermissionTreeBaseRow = PermissionRow,
+>(rows: T[]): Array<GenericPermissionTreeNode<T>> {
+  const nodeMap = new Map<number, GenericPermissionTreeNode<T>>();
   for (const row of rows) {
     if (!nodeMap.has(row.id)) {
       nodeMap.set(row.id, { ...row, children: [] });
@@ -41,7 +53,7 @@ export function buildPermissionTree(
   }
 
   const parentOf = new Map<number, number>();
-  const roots: PermissionTreeNode[] = [];
+  const roots: Array<GenericPermissionTreeNode<T>> = [];
 
   for (const node of nodeMap.values()) {
     const pid = node.parent_id;
