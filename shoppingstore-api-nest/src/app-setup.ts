@@ -32,6 +32,8 @@ export function createSwaggerDocument(
     .addTag('auth', '用户注册、登录与当前会话鉴权')
     .addTag('users', '用户个人资料、头像、改密与找回密码')
     .addTag('admin-users', '管理端用户 CRUD、头像上传与角色分配')
+    .addTag('admin-roles', '管理端角色 CRUD 与角色权限分配')
+    .addTag('admin-permissions', '管理端权限树与权限点 CRUD')
     .addTag('classifications', '商品多级分类树与管理')
     .addTag('products', '商品检索、详情（Redis 缓存）、管理与图片上传')
     .addTag('cart', '买家购物车管理')

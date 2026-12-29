@@ -149,6 +149,8 @@ pnpm build             # 产物在 dist/
 - `PATCH /users/me`、`POST /users/me/avatar`、`POST /users/me/password`：当前登录用户个人资料更新、头像上传（魔数校验 + `StorageService`）与修改密码
 - `POST /users/password-reset/request`、`POST /users/password-reset/confirm`：找回密码申请与确认重置（`@Public()`，防账号枚举、36 位 SHA-256 摘要落库、30 分钟一次性消费 + `MailModule` `smtp`/`log`/`noop` 抽象）
 - `GET /admin/users`、`GET /admin/users/:id`、`POST /admin/users`、`PATCH /admin/users/:id`、`DELETE /admin/users/:id`、`POST /admin/users/avatar`、`GET /admin/users/:id/roles`、`PUT /admin/users/:id/roles`：管理端用户分页检索与 CRUD、头像上传及用户角色分配（需对应 `userInfo:*` / `userRoleInfo:saveRoleData` 权限）
+- `GET /admin/roles`、`GET /admin/roles/all`、`GET /admin/roles/:id`、`POST /admin/roles`、`PATCH /admin/roles/:id`、`DELETE /admin/roles/:id`、`GET /admin/roles/:id/permissions`、`PUT /admin/roles/:id/permissions`：管理端角色分页与全量下拉、角色 CRUD（重名保护与级联软删）及角色权限分配（需对应 `roleInfo:*` / `rolePermissionInfo:savePermission` 权限）
+- `GET /admin/permissions/tree`、`GET /admin/permissions/:id`、`POST /admin/permissions`、`PATCH /admin/permissions/:id`、`DELETE /admin/permissions/:id`：管理端权限树与权限点 CRUD（父级防环、防自锁与叶子级联软删，需对应 `permissionInfo:*` / `rolePermissionInfo:savePermission` 权限）
 - `GET /classifications/tree`、`GET /classifications`、`GET /classifications/:id`：商品分类树、分页检索与详情（`@Public()`）
 - `POST /classifications`、`PATCH /classifications/:id`、`DELETE /classifications/:id`：商品分类管理 CRUD（需对应 `productClassfication:*` 权限，分类改名自动失效关联商品缓存）
 - `GET /products`、`GET /products/:id`：商品分页搜索与详情（`@Public()`，详情接入 Redis Cache-Aside 缓存、负缓存防穿透与 Singleflight 防击穿）
@@ -175,7 +177,7 @@ pnpm build             # 产物在 dist/
 | `shoppingCarRouter` | `cart` | 已完成（加购合并、列表汇总、修改数量/勾选、软删及 `POST /orders/from-cart` 结算闭环） |
 | `orderInfoRouter` / `orderDetailInfoService` | `order` | 已完成（库存扣减防超卖、事务下单、`order_no`、6 状态机与并发集成测试） |
 | `userAddressRouter` | `address` | 已完成（CRUD、默认/选中查询与互斥切换、单用户上限校验、跨用户隔离与软删除） |
-| `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 鉴权 Guard 与权限树已就绪（管理 CRUD 待迁移） |
+| `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 已完成（角色分页与全量下拉、角色 CRUD、角色权限差量替换、权限树与权限 CRUD、父级防环、事务内锚点行锁与防自锁保护） |
 
 ## 目录
 
@@ -193,6 +195,7 @@ src/
 ├── mail/             # 邮件发送抽象与 smtp/log/noop 三驱动（MAIL_DRIVER=smtp|log|noop）
 ├── auth/             # 认证模块、JWT 策略、RBAC Guard 与共享账号并发锁
 ├── user/             # 用户自助、找回密码、管理端用户 CRUD 与角色分配模块（Controller/Service/Repository）
+├── rbac/             # 管理端角色 CRUD、角色权限分配与权限树管理模块（Controller/Service/Repository）
 ├── product/          # 商品、分类树、库存与图片上传模块（Controller/Service/Repository）
 ├── cart/             # 买家购物车模块（Controller/Service/Repository）
 ├── address/          # 买家收货地址模块（Controller/Service/Repository）
@@ -213,6 +216,7 @@ docs/
 ├── 2026-12-24-week5-design.md   # 第 5 周缓存、BullMQ 队列、购物车闭环、日志异常与 Swagger 设计
 ├── 2026-12-24-week6-deploy-minio-ci.md # 第 6 周阶段一：MinIO 对象存储、Docker Compose 一键编排与 GitHub Actions CI 设计
 ├── 2026-12-24-week6-benchmark-and-retrospective.md # 第 6 周阶段二：autocannon 对比压测报告与 6 周重构复盘
+├── 2026-12-29-rbac-design.md    # RBAC 角色与权限管理模块设计
 ├── database-schema.md           # 18 张表的完整设计（从 dump 反解）
 ├── database-recovery.md         # 数据库恢复步骤
 ├── db-design/                   # 数据库演进与前端联调待办

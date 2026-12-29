@@ -306,16 +306,21 @@ describe('User Module (e2e)', () => {
       $queryRaw: vi.fn(async (sqlObj: unknown, ...rest: unknown[]) => {
         const sql = getSqlText(sqlObj);
         const values = getSqlValues(sqlObj, rest);
-        if (sql.includes('GET_LOCK')) {
-          return [{ locked: 1 }];
-        }
-        if (sql.includes('RELEASE_LOCK')) {
-          return [{ released: 1 }];
+        if (sql.includes('FROM user_info') && sql.includes('LIMIT 1')) {
+          const minUser = [...users].sort((a, b) => a.id - b.id)[0];
+          return minUser ? [{ id: minUser.id }] : [];
         }
         if (sql.includes('FROM user_info')) {
           const userId = Number(values[0]);
           const found = users.find((u) => u.id === userId && !u.is_del);
           return found ? [{ id: found.id }] : [];
+        }
+        if (sql.includes('FROM role_info')) {
+          const idSet = new Set(values.map(Number));
+          return roles
+            .filter((r) => !r.is_del && idSet.has(r.id))
+            .sort((a, b) => a.id - b.id)
+            .map((r) => ({ id: r.id, role_name: r.role_name }));
         }
         if (sql.includes('FROM forget_admin_password')) {
           const id = Number(values[0]);

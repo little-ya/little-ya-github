@@ -4,7 +4,6 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { AccountLockService } from '../../auth/account-lock.service.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { UserRepository } from './user.repository.js';
 
@@ -68,18 +67,11 @@ function createMockPrisma(): MockPrisma {
 
 describe('UserRepository', () => {
   let prisma: MockPrisma;
-  let accountLockService: AccountLockService;
   let repository: UserRepository;
 
   beforeEach(() => {
     prisma = createMockPrisma();
-    accountLockService = new AccountLockService(
-      prisma as unknown as PrismaService,
-    );
-    repository = new UserRepository(
-      prisma as unknown as PrismaService,
-      accountLockService,
-    );
+    repository = new UserRepository(prisma as unknown as PrismaService);
   });
 
   it('aggregates deduplicated active roles in findPage and never selects password', async () => {
@@ -130,13 +122,9 @@ describe('UserRepository', () => {
   it('creates admin user with default buyer role when roleIds is omitted', async () => {
     const now = new Date('2026-12-28T00:00:00Z');
     prisma.$queryRaw
-      .mockResolvedValueOnce([{ locked: 1 }])
-      .mockResolvedValueOnce([{ released: 1 }]);
+      .mockResolvedValueOnce([{ id: 1 }]) // user_info anchor row
+      .mockResolvedValueOnce([{ id: 2, role_name: 'buyer' }]);
     prisma.user_info.findFirst.mockResolvedValueOnce(null);
-    prisma.role_info.findFirst.mockResolvedValueOnce({
-      id: 2,
-      role_name: 'buyer',
-    });
     prisma.user_info.create.mockResolvedValueOnce({
       id: 50,
       account: 'staff01',
@@ -166,12 +154,9 @@ describe('UserRepository', () => {
 
   it('rejects createByAdmin with BadRequestException when any explicit role_id is invalid', async () => {
     prisma.$queryRaw
-      .mockResolvedValueOnce([{ locked: 1 }])
-      .mockResolvedValueOnce([{ released: 1 }]);
+      .mockResolvedValueOnce([{ id: 1 }]) // user_info anchor row
+      .mockResolvedValueOnce([{ id: 1, role_name: 'admin' }]);
     prisma.user_info.findFirst.mockResolvedValueOnce(null);
-    prisma.role_info.findMany.mockResolvedValueOnce([
-      { id: 1, role_name: 'admin' },
-    ]);
 
     await expect(
       repository.createByAdmin({
@@ -188,12 +173,11 @@ describe('UserRepository', () => {
     expect(prisma.user_info.create).not.toHaveBeenCalled();
   });
 
-  it('unconditionally acquires AccountLockService and rejects duplicate account on updateByAdmin', async () => {
+  it('locks anchor row in same transaction and rejects duplicate account on updateByAdmin', async () => {
     prisma.user_info.findFirst.mockResolvedValueOnce({ id: 6 });
     prisma.$queryRaw
-      .mockResolvedValueOnce([{ locked: 1 }]) // GET_LOCK
-      .mockResolvedValueOnce([{ id: 5 }]) // lockActiveUser
-      .mockResolvedValueOnce([{ released: 1 }]); // RELEASE_LOCK
+      .mockResolvedValueOnce([{ id: 1 }]) // user_info anchor row
+      .mockResolvedValueOnce([{ id: 5 }]); // lockActiveUser
 
     await expect(
       repository.updateByAdmin({
@@ -203,6 +187,7 @@ describe('UserRepository', () => {
       }),
     ).rejects.toThrow(ConflictException);
     expect(prisma.user_info.updateMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     // 锁前不再做无锁预读，避免 TOCTOU 跳过锁
     expect(prisma.user_info.findFirst).toHaveBeenCalledTimes(1);
   });
@@ -227,11 +212,12 @@ describe('UserRepository', () => {
   });
 
   it('diffs roles, deduplicates historical active rows, and inserts only new roles in replaceUserRoles', async () => {
-    prisma.$queryRaw.mockResolvedValueOnce([{ id: 8 }]);
-    prisma.role_info.findMany.mockResolvedValueOnce([
-      { id: 1, role_name: 'admin' },
-      { id: 3, role_name: 'ops' },
-    ]);
+    prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 8 }])
+      .mockResolvedValueOnce([
+        { id: 1, role_name: 'admin' },
+        { id: 3, role_name: 'ops' },
+      ]);
     // 历史存在重复的 role_id=1（id=10 和 id=11）以及即将移除的 role_id=2（id=12）
     prisma.user_role_info.findMany.mockResolvedValueOnce([
       { id: 10, role_id: 1 },

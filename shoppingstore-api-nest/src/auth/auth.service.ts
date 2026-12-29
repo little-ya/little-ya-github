@@ -2,12 +2,11 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AccountLockService } from './account-lock.service.js';
+import { withAnchorRowLockedTransaction } from '../prisma/transaction-lock.util.js';
 import type {
   LoginResponseDto,
   ProfileResponseDto,
@@ -84,28 +83,28 @@ function toSafeUser(user: Omit<UserRecord, 'password'>): SafeUserDto {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private readonly accountLockService: AccountLockService;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwordService: PasswordService,
     private readonly jwtService: JwtService,
-    @Optional() accountLockService?: AccountLockService,
-  ) {
-    this.accountLockService =
-      accountLockService ?? new AccountLockService(prisma);
-  }
+  ) {}
 
   async register(dto: RegisterDto): Promise<RegisterResponseDto> {
     const account = dto.account.trim();
-    // 先完成耗时 bcrypt 计算，避免在数据库锁内持有连接
+    // 先完成耗时 bcrypt 计算，避免在数据库事务行锁内持有连接
     const passwordHash = await this.passwordService.hash(dto.password);
 
-    const created = await this.accountLockService.withAccountLock(
-      account,
-      async () => {
-        // 在独立自动提交连接上完成判重与插入，确保 INSERT 提交后再释放 GET_LOCK，消除 MVCC 竞态
-        const existing = await this.prisma.user_info.findFirst({
+    const created = await withAnchorRowLockedTransaction(
+      this.prisma,
+      {
+        table: 'user_info',
+        duplicateMessage: '账号已存在',
+        busyMessage: '账号操作请求处理中，请稍后重试',
+      },
+      async (tx) => {
+        // 在同一 InnoDB 事务与会话内完成锚点行加锁、判重与插入，连接断开时自动回滚
+        const existing = await tx.user_info.findFirst({
           where: { account, is_del: false },
           select: { id: true },
         });
@@ -113,7 +112,7 @@ export class AuthService {
           throw new ConflictException('账号已存在');
         }
 
-        return this.prisma.user_info.create({
+        return tx.user_info.create({
           data: {
             account,
             password: passwordHash,

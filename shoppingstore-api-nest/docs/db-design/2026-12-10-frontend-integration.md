@@ -1,7 +1,7 @@
 # 前端联调待办（后端重写策略，2026-12-10）
 
 > **状态：⏳ 持续记录，联调阶段统一处理**
-> 最后更新：2026-12-28
+> 最后更新：2026-12-29
 > 适用范围：`shoppingstore-pc`、`shoppingstore-app`，以及依赖旧接口的调用方
 > 数据库现状：[../database-schema.md](../database-schema.md)
 
@@ -29,6 +29,8 @@
 | 购物车与结算接口重写 | `cart` 模块 + `POST /orders/from-cart`（第 5 周已完成） | 购物车 REST 路径、布尔 `selected` 与单事务结算 | ⏳ 待联调 |
 | 收货地址接口重写 | `address` 模块（`/addresses` REST + 默认/选中互斥端点） | 地址 REST 路径、布尔 `is_default_address`/`is_checked` 与单对象响应 | ⏳ 待联调 |
 | 用户管理、头像上传与找回密码重写 | `user` 模块（`/users/me*`、`/users/password-reset/*`、`/admin/users*`、`/admin/users/:id/roles`） | 管理端 REST 路径与分页字段、PC 头像改 `multipart/form-data`、角色分配路径与找回密码页接入 | ⏳ 待联调 |
+| RBAC 角色与权限管理重写 | `rbac` 模块（`/admin/roles*`、`/admin/roles/:id/permissions`、`/admin/permissions*`） | 角色/权限 REST 路径与分页字段、修正授权负载拼写 `permission_ids` 与 `409` 防自锁提示 | ⏳ 待联调 |
+| API 字段命名统一小驼峰（`camelCase`） | 全后端模块 DTO（当前业务字段 `snake_case` 与分页/认证 `camelCase` 混用） | 后端全部模块迁完、正式切前端联调前，单开跨模块 PR 统一为纯小驼峰 | ⏳ 待决策/待实施 |
 | 商品与分类接口重写 | `product` 模块 + Phase 4 分类树 | REST 路径、分页结构、`classification_id` 拼写与上传接口 | ⏳ 待联调 |
 | 接口路径与端口变化 | Nest 3002、无 `/api` 前缀差异 | axios baseURL 与接口路径 | ⏳ 待联调 |
 | 鉴权头与 token | JWT + Guard | `authorization` 头、过期处理 | ⏳ 待联调 |
@@ -198,6 +200,36 @@
 - 前端要改：
   - PC `UserInfoList.vue` / `AddUserInfo.vue` / `EditUserInfo.vue` 切换至 `/admin/users` REST 路径与统一分页结构；`vue-cropper` 改为 `getCropBlob` + `FormData`（字段 `avatar`）调用 `POST /admin/users/avatar` 取 `data.url`；`AuthRole.vue` 切换至 `GET/PUT /admin/users/:id/roles` 并传 `{ role_ids }`；
   - APP `My.vue` 头像上传切换至 `POST /users/me/avatar` 取 `data.avatar`，后续可按需接入 `PATCH /users/me`、`POST /users/me/password` 与找回密码页面。
+
+### 2.9 RBAC 角色与权限管理模块
+
+- 现在：
+  - PC 端角色管理调用 `/roleInfo/getListByPage`、`/roleInfo/getAllList`、`/roleInfo/findById/:id`、`/roleInfo/add`、`/roleInfo/update/:id`、`/roleInfo/deleteById/:id`；
+  - 角色授权调用 `GET /rolePermissionInfo/getPermissionListByRoleId/:role_id` 与 `PUT /rolePermissionInfo/savePermission/:role_id`（负载拼写为 `{ permisssionIdList }`）；
+  - 权限管理调用 `/permissionInfo/getPermissionTreeData`、`/permissionInfo/findById/:id`、`/permissionInfo/add`、`/permissionInfo/update/:id`、`/permissionInfo/deleteById/:id`。
+- 目标（2026-12-29 `rbac` 模块已完成）：
+  - **角色管理与授权（RBAC 鉴权）**：
+    - `GET /admin/roles`（`roleInfo:getListByPage`，`page`/`pageSize`/`role_name`，返回 `{ items, total, page, pageSize, totalPages }`）、`GET /admin/roles/:id`（`roleInfo:getListByPage`）；
+    - `GET /admin/roles/all`（`roleInfo:getListByPage` **或** `userRoleInfo:saveRoleData`，返回 `[{ id, role_name }]` 供角色管理与用户分配角色复用）；
+    - `POST /admin/roles`（`roleInfo:add`，重名返 `409`）、`PATCH /admin/roles/:id`（`roleInfo:update`，重名返 `409`）；
+    - `DELETE /admin/roles/:id`（`roleInfo:deleteById`，级联软删关联用户角色与角色权限，内置默认买家角色 `id=2` 与防自锁返 `409`）；
+    - `GET /admin/roles/:id/permissions`、`PUT /admin/roles/:id/permissions`（`rolePermissionInfo:savePermission`，请求体修正为 `{ permission_ids: number[] }`，返回 `{ role_id, permission_ids, permissions }`，防自锁返 `409`）。
+  - **权限树与权限管理（RBAC 鉴权）**：
+    - `GET /admin/permissions/tree`（`permissionInfo:getPermissionTreeData` **或** `rolePermissionInfo:savePermission`，返回按 `sort/id` 排序的多级权限树）；
+    - `GET /admin/permissions/:id`（`permissionInfo:getPermissionTreeData`）；
+    - `POST /admin/permissions`（`permissionInfo:add`，`parent_id` 支持 `0` 或 `null` 表示根节点，`permission_key` 冲突返 `409`）；
+    - `PATCH /admin/permissions/:id`（`permissionInfo:update`，含父级防环 `400`、冲突与防自锁 `409`）；
+    - `DELETE /admin/permissions/:id`（`permissionInfo:deleteById`，有子权限或防自锁返 `409`，无子权限级联软删关联 `role_permission_info`）。
+- 前端要改：
+  - PC `RoleInfoList.vue` / `AddRoleInfo.vue` / `EditRoleInfo.vue` / `AuthRole.vue` 切换至 `/admin/roles` 与 `/admin/roles/all` REST 路径及统一分页结构；其中 `EditRoleInfo.vue` 调用 `PATCH /admin/roles/:id` 时仅在路径参数传 `id`，请求体移除 `id`（仅提交 `{ role_name }`，后端已开启白名单严格校验）；
+  - `AssignPermission.vue` 切换至 `GET/PUT /admin/roles/:id/permissions`，读取 `data.permission_ids` 回显勾选，提交 `{ permission_ids }` 替代旧拼写 `permisssionIdList`；
+  - `PermissionInfoList.vue` / `EditPermissionInfo.vue` / `AssignPermission.vue` 切换至 `/admin/permissions/tree` 与 `/admin/permissions` REST 路径，排序列字段从 `order` 修正为 `sort`；权限树节点不再返回旧版 `label` / `value` 兼容字段，前端树选择器需改由 `permission_name` / `id` 映射（如 `props: { label: 'permission_name', value: 'id', children: 'children' }`）。
+
+### 2.10 全后端 API 命名统一为小驼峰（`camelCase`）（联调前专项）
+
+- 现状：当前新 Nest 后端业务字段沿用旧库与旧前端习惯的 `snake_case`（如 `role_name`、`role_ids`、`permission_ids`、`nick_name`、`product_name`、`address_id`、`cart_item_ids`），而分页与认证顶层字段使用了 `camelCase`（`pageSize`、`totalPages`、`accessToken`、`permissionKeys`、`permissionTree`），存在命名风格混用。
+- 目标：在剩余业务模块（`post`、`comment`）迁移完成、正式切换 `shoppingstore-pc` 与 `shoppingstore-app` 联调之前，**单开一次跨模块规范化 PR**，将全部接口的请求参数、请求体与响应体统一为标准 `camelCase`（如 `permissionIds`、`roleIds`、`roleName`、`nickName`、`addressId`、`productId` 等），避免逐模块局部修改造成接口契约分裂。
+- 实施范围：覆盖 `auth`、`user`、`rbac`、`product`、`cart`、`address`、`order`、`post`、`comment` 的 DTO、序列化映射、Swagger 文档、单测/E2E 与本文档联调清单；前端联调阶段直接按统一后的 `camelCase` 契约一次性对接。
 
 ## 3. 持续补充规则
 
