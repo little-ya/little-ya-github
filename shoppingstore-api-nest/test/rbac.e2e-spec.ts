@@ -336,15 +336,64 @@ describe('RBAC Management Module (e2e)', () => {
           const found = users.find((u) => u.id === id && !u.is_del);
           return found ? [{ id: found.id }] : [];
         }
+        if (sql.includes('FROM role_info WHERE id IN')) {
+          const idSet = new Set(values.map(Number));
+          return roles
+            .filter((r) => !r.is_del && idSet.has(r.id))
+            .sort((a, b) => a.id - b.id)
+            .map((r) => ({ id: r.id }));
+        }
         if (sql.includes('FROM role_info WHERE id =')) {
           const id = Number(values[0]);
           const found = roles.find((r) => r.id === id && !r.is_del);
           return found ? [{ id: found.id }] : [];
         }
-        if (sql.includes('FROM permission_info') && sql.includes('WHERE id IN')) {
-          const ids = new Set(values.map(Number));
+        if (
+          sql.includes('FROM permission_info') &&
+          sql.includes('id IN (')
+        ) {
+          const ids = new Set(
+            values
+              .filter((v) => typeof v === 'number')
+              .map(Number),
+          );
+          const keys = new Set(
+            values
+              .filter((v) => typeof v === 'string')
+              .map((v) => v.toLowerCase()),
+          );
           return permissions
-            .filter((p) => !p.is_del && ids.has(p.id))
+            .filter(
+              (p) =>
+                !p.is_del &&
+                (ids.has(p.id) || keys.has(p.permission_key.toLowerCase())),
+            )
+            .sort((a, b) => a.id - b.id)
+            .map((p) => ({
+              id: p.id,
+              permission_name: p.permission_name,
+              permission_key: p.permission_key,
+              permission_type: p.permission_type,
+            }));
+        }
+        if (
+          sql.includes('FROM permission_info') &&
+          sql.includes('permission_key IN')
+        ) {
+          const hasIdCond = sql.includes('id =');
+          const targetId = hasIdCond ? Number(values[0]) : -1;
+          const keySet = new Set(
+            (hasIdCond ? values.slice(1) : values).map((v) =>
+              String(v).toLowerCase(),
+            ),
+          );
+          return permissions
+            .filter(
+              (p) =>
+                !p.is_del &&
+                (p.id === targetId ||
+                  keySet.has(p.permission_key.toLowerCase())),
+            )
             .sort((a, b) => a.id - b.id)
             .map((p) => ({
               id: p.id,

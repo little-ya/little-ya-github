@@ -317,6 +317,13 @@ describe('User Module (e2e)', () => {
           const found = users.find((u) => u.id === userId && !u.is_del);
           return found ? [{ id: found.id }] : [];
         }
+        if (sql.includes('FROM role_info')) {
+          const idSet = new Set(values.map(Number));
+          return roles
+            .filter((r) => !r.is_del && idSet.has(r.id))
+            .sort((a, b) => a.id - b.id)
+            .map((r) => ({ id: r.id, role_name: r.role_name }));
+        }
         if (sql.includes('FROM forget_admin_password')) {
           const id = Number(values[0]);
           const hash = String(values[1]);

@@ -8,12 +8,18 @@ import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { AuthService } from '../src/auth/auth.service.js';
+import {
+  AdvisoryLockService,
+  buildAdvisoryLockKey,
+} from '../src/prisma/advisory-lock.service.js';
 import { parseLocalDatabaseUrl } from '../src/prisma/database-url.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { RbacModule } from '../src/rbac/rbac.module.js';
 import { PermissionService } from '../src/rbac/services/permission.service.js';
 import { RoleService } from '../src/rbac/services/role.service.js';
+import { UserService } from '../src/user/services/user.service.js';
+import { UserModule } from '../src/user/user.module.js';
 
 function resolveIsolatedTestDatabaseUrl(): string {
   const testDbUrl = process.env.CONCURRENCY_TEST_DATABASE_URL?.trim();
@@ -64,9 +70,11 @@ function resolveIsolatedTestDatabaseUrl(): string {
 describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
   let moduleRef: TestingModule;
   let prisma: PrismaService;
+  let advisoryLockService: AdvisoryLockService;
   let authService: AuthService;
   let roleService: RoleService;
   let permissionService: PermissionService;
+  let userService: UserService;
 
   const createdUserIds: number[] = [];
   const createdRoleIds: number[] = [];
@@ -85,19 +93,23 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
               DATABASE_URL: testDbUrl,
               JWT_SECRET: 'concurrency-test-rbac-module-secret-32chars',
               JWT_EXPIRES_IN: '1h',
+              MAIL_DRIVER: 'noop',
             }),
           ],
         }),
         PrismaModule,
         AuthModule,
+        UserModule,
         RbacModule,
       ],
     }).compile();
 
     prisma = moduleRef.get(PrismaService);
+    advisoryLockService = moduleRef.get(AdvisoryLockService);
     authService = moduleRef.get(AuthService);
     roleService = moduleRef.get(RoleService);
     permissionService = moduleRef.get(PermissionService);
+    userService = moduleRef.get(UserService);
   });
 
   afterAll(async () => {
@@ -455,5 +467,337 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
         operatorId,
       ),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('双管理员同时清空各自共享的角色 A 与角色 B 权限时，严格 1 成功 1 返回 409，至少保留 1 个可授权角色', async () => {
+    const adminA = await createIsolatedOperator('dual_clear_a');
+    const adminB = await createIsolatedOperator('dual_clear_b');
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+
+    const roleA = await roleService.create(
+      { role_name: `dual_clear_rA_${suffix}` },
+      adminA,
+    );
+    const roleB = await roleService.create(
+      { role_name: `dual_clear_rB_${suffix}` },
+      adminA,
+    );
+    createdRoleIds.push(roleA.id, roleB.id);
+
+    // 确保隔离测试库存在 rolePermissionInfo:savePermission 权限行
+    let savePerm = await prisma.permission_info.findFirst({
+      where: {
+        permission_key: 'rolePermissionInfo:savePermission',
+        is_del: false,
+      },
+      select: { id: true },
+    });
+    if (!savePerm) {
+      savePerm = await prisma.permission_info.create({
+        data: {
+          permission_name: '分配角色权限',
+          permission_type: 2,
+          permission_key: 'rolePermissionInfo:savePermission',
+          parent_id: 0,
+          sort: 0,
+          create_at: new Date(),
+          is_del: false,
+        },
+        select: { id: true },
+      });
+      createdPermissionIds.push(savePerm.id);
+    }
+
+    const now = new Date();
+    await prisma.role_permission_info.createMany({
+      data: [
+        {
+          role_id: roleA.id,
+          permission_id: savePerm.id,
+          create_at: now,
+          is_del: false,
+        },
+        {
+          role_id: roleB.id,
+          permission_id: savePerm.id,
+          create_at: now,
+          is_del: false,
+        },
+      ],
+    });
+    await prisma.user_role_info.createMany({
+      data: [
+        { user_id: adminA, role_id: roleA.id, create_at: now, is_del: false },
+        { user_id: adminA, role_id: roleB.id, create_at: now, is_del: false },
+        { user_id: adminB, role_id: roleA.id, create_at: now, is_del: false },
+        { user_id: adminB, role_id: roleB.id, create_at: now, is_del: false },
+      ],
+    });
+
+    const results = await Promise.allSettled([
+      roleService.replaceRolePermissions(
+        roleA.id,
+        { permission_ids: [] },
+        adminA,
+      ),
+      roleService.replaceRolePermissions(
+        roleB.id,
+        { permission_ids: [] },
+        adminB,
+      ),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+
+    const remainingAuthRoles = await prisma.role_permission_info.count({
+      where: {
+        role_id: { in: [roleA.id, roleB.id] },
+        permission_id: savePerm.id,
+        is_del: false,
+      },
+    });
+    expect(remainingAuthRoles).toBe(1);
+  });
+
+  it('双管理员同时删除各自共享的角色 A 与角色 B 时，严格 1 成功 1 返回 409，至少保留 1 个有效管理角色', async () => {
+    const adminA = await createIsolatedOperator('dual_del_a');
+    const adminB = await createIsolatedOperator('dual_del_b');
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+
+    const roleA = await roleService.create(
+      { role_name: `dual_del_rA_${suffix}` },
+      adminA,
+    );
+    const roleB = await roleService.create(
+      { role_name: `dual_del_rB_${suffix}` },
+      adminA,
+    );
+    createdRoleIds.push(roleA.id, roleB.id);
+
+    let delPerm = await prisma.permission_info.findFirst({
+      where: { permission_key: 'roleInfo:deleteById', is_del: false },
+      select: { id: true },
+    });
+    if (!delPerm) {
+      delPerm = await prisma.permission_info.create({
+        data: {
+          permission_name: '删除角色',
+          permission_type: 2,
+          permission_key: 'roleInfo:deleteById',
+          parent_id: 0,
+          sort: 0,
+          create_at: new Date(),
+          is_del: false,
+        },
+        select: { id: true },
+      });
+      createdPermissionIds.push(delPerm.id);
+    }
+
+    const now = new Date();
+    await prisma.role_permission_info.createMany({
+      data: [
+        {
+          role_id: roleA.id,
+          permission_id: delPerm.id,
+          create_at: now,
+          is_del: false,
+        },
+        {
+          role_id: roleB.id,
+          permission_id: delPerm.id,
+          create_at: now,
+          is_del: false,
+        },
+      ],
+    });
+    await prisma.user_role_info.createMany({
+      data: [
+        { user_id: adminA, role_id: roleA.id, create_at: now, is_del: false },
+        { user_id: adminA, role_id: roleB.id, create_at: now, is_del: false },
+        { user_id: adminB, role_id: roleA.id, create_at: now, is_del: false },
+        { user_id: adminB, role_id: roleB.id, create_at: now, is_del: false },
+      ],
+    });
+
+    const results = await Promise.allSettled([
+      roleService.remove(roleA.id, adminA),
+      roleService.remove(roleB.id, adminB),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+
+    const remainingRoles = await prisma.role_info.count({
+      where: { id: { in: [roleA.id, roleB.id] }, is_del: false },
+    });
+    expect(remainingRoles).toBe(1);
+  });
+
+  it('真实 MySQL 下 RELEASE_LOCK 失败时销毁锁连接，MySQL 立即释放命名锁不产生后续 409 泄漏', async () => {
+    const lockPool = await prisma.getAdvisoryLockPool();
+    const origGetConnection = lockPool.getConnection.bind(lockPool);
+    const key = `leak_test_${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+    let interceptedLockKey = buildAdvisoryLockKey('rbac:role:', key);
+
+    const spy = vi
+      .spyOn(lockPool, 'getConnection')
+      .mockImplementationOnce(async () => {
+        const realConn = await origGetConnection();
+        const origQuery = realConn.query.bind(realConn);
+        realConn.query = (async (sql: string, values?: unknown[]) => {
+          if (sql.includes('RELEASE_LOCK')) {
+            if (Array.isArray(values) && typeof values[0] === 'string') {
+              interceptedLockKey = values[0];
+            }
+            throw new Error('simulated release timeout');
+          }
+          return origQuery(sql, values);
+        }) as typeof realConn.query;
+        return realConn;
+      });
+
+    try {
+      await expect(
+        advisoryLockService.withLock(
+          {
+            namespace: 'rbac:role:',
+            key,
+            duplicateMessage: 'dup',
+            busyMessage: 'busy',
+          },
+          async () => 'ok',
+        ),
+      ).resolves.toBe('ok');
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 物理连接 destroy 后，TCP FIN 传到 MySQL 服务端需数毫秒，轮询确认锁很快彻底释放（IS_FREE_LOCK = 1）
+    let isFree = 0;
+    const deadline = Date.now() + 1_000;
+    while (Date.now() < deadline) {
+      const freeRows = await prisma.$queryRaw<
+        Array<{ free: number | bigint }>
+      >`
+        SELECT IS_FREE_LOCK(${interceptedLockKey}) AS free
+      `;
+      isFree = Number(freeRows[0]?.free);
+      if (isFree === 1) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(isFree).toBe(1);
+
+    await expect(
+      advisoryLockService.withLock(
+        {
+          namespace: 'rbac:role:',
+          key,
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => 'reacquired',
+      ),
+    ).resolves.toBe('reacquired');
+  });
+
+  it('并发删除角色与替换用户角色/管理端建号严格互斥，不会残留指向已软删角色的有效绑定', async () => {
+    const operatorId = await createIsolatedOperator('user_role_del_race');
+    const targetUserId = await createIsolatedOperator('user_role_target');
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
+
+    const targetRole = await roleService.create(
+      { role_name: `race_del_role_${suffix}` },
+      operatorId,
+    );
+    createdRoleIds.push(targetRole.id);
+
+    // 给 operator 赋予 userRoleInfo:saveRoleData 权限以支持 createAdminUser 显式指定 role_ids
+    const operatorRole = await roleService.create(
+      { role_name: `race_op_role_${suffix}` },
+      operatorId,
+    );
+    createdRoleIds.push(operatorRole.id);
+
+    let assignUserRolePerm = await prisma.permission_info.findFirst({
+      where: { permission_key: 'userRoleInfo:saveRoleData', is_del: false },
+      select: { id: true },
+    });
+    if (!assignUserRolePerm) {
+      assignUserRolePerm = await prisma.permission_info.create({
+        data: {
+          permission_name: '分配用户角色',
+          permission_type: 2,
+          permission_key: 'userRoleInfo:saveRoleData',
+          parent_id: 0,
+          sort: 0,
+          create_at: new Date(),
+          is_del: false,
+        },
+        select: { id: true },
+      });
+      createdPermissionIds.push(assignUserRolePerm.id);
+    }
+
+    const now = new Date();
+    await prisma.role_permission_info.create({
+      data: {
+        role_id: operatorRole.id,
+        permission_id: assignUserRolePerm.id,
+        create_at: now,
+        is_del: false,
+      },
+    });
+    await prisma.user_role_info.create({
+      data: {
+        user_id: operatorId,
+        role_id: operatorRole.id,
+        create_at: now,
+        is_del: false,
+      },
+    });
+
+    const [replaceRes, createRes, deleteRes] = await Promise.allSettled([
+      userService.replaceAdminUserRoles(
+        targetUserId,
+        { role_ids: [targetRole.id] },
+        operatorId,
+      ),
+      userService.createAdminUser(
+        {
+          account: `race_new_user_${suffix}`,
+          password: 'RacePassword123!',
+          role_ids: [targetRole.id],
+        },
+        operatorId,
+      ),
+      roleService.remove(targetRole.id, operatorId),
+    ]);
+
+    if (createRes.status === 'fulfilled') {
+      createdUserIds.push(createRes.value.id);
+    }
+
+    expect(deleteRes.status).toBe('fulfilled');
+    for (const r of [replaceRes, createRes]) {
+      if (r.status === 'rejected') {
+        expect(r.reason).toBeInstanceOf(BadRequestException);
+      }
+    }
+
+    // 无论执行先后顺序，targetRole 最终已软删，绝不允许残留指向 targetRole 的有效 user_role_info
+    const danglingCount = await prisma.user_role_info.count({
+      where: { role_id: targetRole.id, is_del: false },
+    });
+    expect(danglingCount).toBe(0);
   });
 });

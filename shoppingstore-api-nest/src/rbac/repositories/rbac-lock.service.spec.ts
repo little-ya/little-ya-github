@@ -167,4 +167,72 @@ describe('RbacLockService & shared AdvisoryLockService', () => {
 
     expect(maxActive).toBe(MAX_CONCURRENT_ADVISORY_LOCKS);
   });
+
+  it('独立锁连接池路径：正常释放归还连接；RELEASE_LOCK 失败或异常返回时销毁物理连接避免会话锁泄漏', async () => {
+    const releaseNormal = vi.fn();
+    const destroyNormal = vi.fn();
+    const normalConn = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ locked: 1, lockKey: 'rbac:role:ok' }])
+        .mockResolvedValueOnce([{ released: 1 }]),
+      release: releaseNormal,
+      destroy: destroyNormal,
+    };
+
+    const releaseBroken = vi.fn();
+    const destroyBroken = vi.fn();
+    const brokenReleaseConn = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ locked: 1, lockKey: 'rbac:role:broken' }])
+        .mockRejectedValueOnce(new Error('socket timeout on RELEASE_LOCK')),
+      release: releaseBroken,
+      destroy: destroyBroken,
+    };
+
+    const releaseZero = vi.fn();
+    const destroyZero = vi.fn();
+    const unexpectedZeroConn = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ locked: 1, lockKey: 'rbac:role:zero' }])
+        .mockResolvedValueOnce([{ released: 0 }]),
+      release: releaseZero,
+      destroy: destroyZero,
+    };
+
+    const getConnection = vi
+      .fn()
+      .mockResolvedValueOnce(normalConn)
+      .mockResolvedValueOnce(brokenReleaseConn)
+      .mockResolvedValueOnce(unexpectedZeroConn);
+
+    const prismaWithPool = {
+      getAdvisoryLockPool: vi.fn().mockResolvedValue({ getConnection }),
+    } as unknown as PrismaService;
+
+    const advisoryLock = new AdvisoryLockService(prismaWithPool);
+    const rbacLock = new RbacLockService(prismaWithPool, advisoryLock);
+
+    await expect(
+      rbacLock.withRoleNameLock('ok', async () => 'done-1'),
+    ).resolves.toBe('done-1');
+    expect(releaseNormal).toHaveBeenCalledTimes(1);
+    expect(destroyNormal).not.toHaveBeenCalled();
+
+    // RELEASE_LOCK 抛错：保留业务返回值，并销毁物理连接而不归还连接池
+    await expect(
+      rbacLock.withRoleNameLock('broken', async () => 'done-2'),
+    ).resolves.toBe('done-2');
+    expect(destroyBroken).toHaveBeenCalledTimes(1);
+    expect(releaseBroken).not.toHaveBeenCalled();
+
+    // RELEASE_LOCK 返回 0（异常状态）：同样销毁物理连接
+    await expect(
+      rbacLock.withRoleNameLock('zero', async () => 'done-3'),
+    ).resolves.toBe('done-3');
+    expect(destroyZero).toHaveBeenCalledTimes(1);
+    expect(releaseZero).not.toHaveBeenCalled();
+  });
 });

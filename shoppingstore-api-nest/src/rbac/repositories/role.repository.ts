@@ -173,19 +173,26 @@ export class RoleRepository {
       async (tx) => {
         await this.lockActiveOperator(tx, operatorId);
 
-        const locked = await this.lockActiveRole(tx, roleId);
-        if (!locked) {
+        const { targetExists, currentOperatorRoleIds } =
+          await this.lockRoleAndOperatorRolesForSelfLock(
+            tx,
+            roleId,
+            operatorId,
+          );
+        if (!targetExists) {
           return false;
         }
 
-        const operatorRoleIds = await this.findActiveOperatorRoleIds(
-          tx,
-          operatorId,
-        );
-        if (operatorRoleIds.includes(roleId)) {
+        if (currentOperatorRoleIds.includes(roleId)) {
+          // 沿 user_info -> role_info(id ASC) -> permission_info(id ASC) 同向锁序锁定受保护权限行，
+          // 防止并发删除/改名受保护权限行与删角色之间出现跨表写偏斜
+          await this.lockProtectedPermissionsForShare(
+            tx,
+            ROLE_DELETE_PROTECTED_KEYS,
+          );
           await this.assertRoleDeletionWillNotSelfLock(
             tx,
-            operatorRoleIds,
+            currentOperatorRoleIds,
             roleId,
           );
         }
@@ -289,27 +296,31 @@ export class RoleRepository {
       async (tx) => {
         await this.lockActiveOperator(tx, operatorId);
 
-        const locked = await this.lockActiveRole(tx, roleId);
-        if (!locked) {
+        const { targetExists, currentOperatorRoleIds } =
+          await this.lockRoleAndOperatorRolesForSelfLock(
+            tx,
+            roleId,
+            operatorId,
+          );
+        if (!targetExists) {
           throw new NotFoundException('角色不存在');
         }
 
+        const operatorStillHoldsTarget =
+          currentOperatorRoleIds.includes(roleId);
         const validPermissions = await this.lockActivePermissionsForShare(
           tx,
           sortedPermissionIds,
+          operatorStillHoldsTarget ? [ROLE_ASSIGN_PROTECTED_KEY] : [],
         );
         if (validPermissions.length !== sortedPermissionIds.length) {
           throw new BadRequestException('存在无效或已删除的权限 ID');
         }
 
-        const operatorRoleIds = await this.findActiveOperatorRoleIds(
-          tx,
-          operatorId,
-        );
-        if (operatorRoleIds.includes(roleId)) {
+        if (operatorStillHoldsTarget) {
           await this.assertPermissionReplacementWillNotSelfLock(
             tx,
-            operatorRoleIds,
+            currentOperatorRoleIds,
             roleId,
             validPermissions,
           );
@@ -389,34 +400,122 @@ export class RoleRepository {
     tx: Prisma.TransactionClient,
     roleId: number,
   ): Promise<boolean> {
-    const roles = await tx.$queryRaw<Array<{ id: number | bigint }>>`
-      SELECT id FROM role_info WHERE id = ${roleId} AND is_del = 0 FOR UPDATE
-    `;
-    return roles.length > 0;
+    const lockedIds = await this.lockActiveRolesForUpdate(tx, [roleId]);
+    return lockedIds.includes(roleId);
+  }
+
+  private async lockActiveRolesForUpdate(
+    tx: Prisma.TransactionClient,
+    sortedRoleIds: number[],
+  ): Promise<number[]> {
+    if (sortedRoleIds.length === 0) {
+      return [];
+    }
+    const roles = await tx.$queryRaw<Array<{ id: number | bigint }>>(
+      Prisma.sql`
+        SELECT id
+        FROM role_info
+        WHERE id IN (${Prisma.join(sortedRoleIds)}) AND is_del = 0
+        ORDER BY id ASC
+        FOR UPDATE
+      `,
+    );
+    return roles.map((row) => Number(row.id));
+  }
+
+  private async lockRoleAndOperatorRolesForSelfLock(
+    tx: Prisma.TransactionClient,
+    targetRoleId: number,
+    operatorId: number,
+  ): Promise<{ targetExists: boolean; currentOperatorRoleIds: number[] }> {
+    const initialOperatorRoleIds = await this.findActiveOperatorRoleIds(
+      tx,
+      operatorId,
+    );
+    const operatorHoldsTarget = initialOperatorRoleIds.includes(targetRoleId);
+    // 若操作者持有目标角色，按 id ASC 一次性锁定其全部有效角色，防止双管理员并发修改共享角色导致双方失权
+    const roleIdsToLock = operatorHoldsTarget
+      ? [...new Set([...initialOperatorRoleIds, targetRoleId])].sort(
+          (a, b) => a - b,
+        )
+      : [targetRoleId];
+
+    const lockedRoleIds = await this.lockActiveRolesForUpdate(
+      tx,
+      roleIdsToLock,
+    );
+    if (!lockedRoleIds.includes(targetRoleId)) {
+      return { targetExists: false, currentOperatorRoleIds: [] };
+    }
+
+    if (!operatorHoldsTarget) {
+      return { targetExists: true, currentOperatorRoleIds: [] };
+    }
+
+    // 锁后重读最新已提交绑定，确保 ReadCommitted 下可见其他已提交管理员事务的变更
+    const currentOperatorRoleIds = (
+      await this.findActiveOperatorRoleIds(tx, operatorId)
+    ).filter((id) => lockedRoleIds.includes(id));
+
+    return { targetExists: true, currentOperatorRoleIds };
   }
 
   private async lockActivePermissionsForShare(
     tx: Prisma.TransactionClient,
     sortedPermissionIds: number[],
+    protectedKeys: readonly string[] = [],
   ): Promise<RolePermissionSummaryDto[]> {
-    if (sortedPermissionIds.length === 0) {
+    if (sortedPermissionIds.length === 0 && protectedKeys.length === 0) {
       return [];
     }
+
+    const conditions: Prisma.Sql[] = [];
+    if (sortedPermissionIds.length > 0) {
+      conditions.push(Prisma.sql`id IN (${Prisma.join(sortedPermissionIds)})`);
+    }
+    if (protectedKeys.length > 0) {
+      conditions.push(
+        Prisma.sql`permission_key IN (${Prisma.join([...protectedKeys])})`,
+      );
+    }
+
     const rows = await tx.$queryRaw<RawPermissionRow[]>(
       Prisma.sql`
         SELECT id, permission_name, permission_key, permission_type
         FROM permission_info
-        WHERE id IN (${Prisma.join(sortedPermissionIds)}) AND is_del = 0
+        WHERE is_del = 0 AND (${Prisma.join(conditions, ' OR ')})
         ORDER BY id ASC
         FOR SHARE
       `,
     );
-    return rows.map((row) => ({
-      id: Number(row.id),
-      permission_name: row.permission_name,
-      permission_key: row.permission_key,
-      permission_type: Number(row.permission_type),
-    }));
+
+    const requestedSet = new Set(sortedPermissionIds);
+    return rows
+      .map((row) => ({
+        id: Number(row.id),
+        permission_name: row.permission_name,
+        permission_key: row.permission_key,
+        permission_type: Number(row.permission_type),
+      }))
+      .filter((row) => requestedSet.has(row.id));
+  }
+
+  private async lockProtectedPermissionsForShare(
+    tx: Prisma.TransactionClient,
+    protectedKeys: readonly string[],
+  ): Promise<void> {
+    if (protectedKeys.length === 0) {
+      return;
+    }
+    await tx.$queryRaw<Array<{ id: number | bigint }>>(
+      Prisma.sql`
+        SELECT id
+        FROM permission_info
+        WHERE is_del = 0 AND permission_key IN (${Prisma.join([...protectedKeys])})
+        ORDER BY id ASC
+        FOR SHARE
+      `,
+    );
   }
 
   private async findActiveOperatorRoleIds(

@@ -212,18 +212,34 @@ export class PermissionRepository {
 
             currentPermissionKey = keyMap.get(id)!;
           } else {
-            const lockedRows = await tx.$queryRaw<
-              Array<{ id: number | bigint; permission_key: string }>
-            >`
-              SELECT id, permission_key
-              FROM permission_info
-              WHERE id = ${id} AND is_del = 0
-              FOR UPDATE
-            `;
-            if (lockedRows.length === 0) {
+            // 修改 permission_key 时同时按 id ASC 锁定所有受保护权限行，防止双管理员并发改名两条同名受保护权限导致双方失权
+            const lockedRows =
+              patch.permission_key !== undefined
+                ? await tx.$queryRaw<
+                    Array<{ id: number | bigint; permission_key: string }>
+                  >(
+                    Prisma.sql`
+                      SELECT id, permission_key
+                      FROM permission_info
+                      WHERE is_del = 0
+                        AND (id = ${id} OR permission_key IN (${Prisma.join([...PERMISSION_UPDATE_PROTECTED_KEYS])}))
+                      ORDER BY id ASC
+                      FOR UPDATE
+                    `,
+                  )
+                : await tx.$queryRaw<
+                    Array<{ id: number | bigint; permission_key: string }>
+                  >`
+                    SELECT id, permission_key
+                    FROM permission_info
+                    WHERE id = ${id} AND is_del = 0
+                    FOR UPDATE
+                  `;
+            const targetRow = lockedRows.find((row) => Number(row.id) === id);
+            if (!targetRow) {
               return null;
             }
-            currentPermissionKey = lockedRows[0].permission_key;
+            currentPermissionKey = targetRow.permission_key;
           }
 
           if (patch.permission_key !== undefined) {
@@ -297,18 +313,26 @@ export class PermissionRepository {
       async (tx) => {
         await this.lockActiveOperator(tx, operatorId);
 
+        // 按 id ASC 锁定目标权限及全部受保护权限行，防止双管理员并发删除两条同名受保护权限导致双双失权
         const lockedRows = await tx.$queryRaw<
           Array<{ id: number | bigint; permission_key: string }>
-        >`
-          SELECT id, permission_key
-          FROM permission_info
-          WHERE id = ${permissionId} AND is_del = 0
-          FOR UPDATE
-        `;
-        if (lockedRows.length === 0) {
+        >(
+          Prisma.sql`
+            SELECT id, permission_key
+            FROM permission_info
+            WHERE is_del = 0
+              AND (id = ${permissionId} OR permission_key IN (${Prisma.join([...PERMISSION_DELETE_PROTECTED_KEYS])}))
+            ORDER BY id ASC
+            FOR UPDATE
+          `,
+        );
+        const targetRow = lockedRows.find(
+          (row) => Number(row.id) === permissionId,
+        );
+        if (!targetRow) {
           return false;
         }
-        const targetKey = lockedRows[0].permission_key;
+        const targetKey = targetRow.permission_key;
 
         // 显式排除 id === parent_id，兼容历史库中自引用脏数据可被正常删除清理
         const childCount = await tx.permission_info.count({

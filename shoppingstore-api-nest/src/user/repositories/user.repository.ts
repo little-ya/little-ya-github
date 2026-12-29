@@ -478,23 +478,19 @@ export class UserRepository {
           let rolesToAssign: UserRoleSummaryDto[] = [];
           if (uniqueRoleIds !== undefined) {
             if (uniqueRoleIds.length > 0) {
-              rolesToAssign = await tx.role_info.findMany({
-                where: { id: { in: uniqueRoleIds }, is_del: false },
-                select: { id: true, role_name: true },
-                orderBy: { id: 'asc' },
-              });
+              // 以 FOR SHARE 按 id ASC 锁定目标角色，与并发 DELETE /admin/roles/:id 的 FOR UPDATE 互斥
+              rolesToAssign = await this.lockActiveRolesForShare(
+                tx,
+                uniqueRoleIds,
+              );
               if (rolesToAssign.length !== uniqueRoleIds.length) {
                 throw new BadRequestException('存在无效或已删除的角色 ID');
               }
             }
           } else {
-            const defaultRole = await tx.role_info.findFirst({
-              where: { id: DEFAULT_BUYER_ROLE_ID, is_del: false },
-              select: { id: true, role_name: true },
-            });
-            if (defaultRole) {
-              rolesToAssign = [defaultRole];
-            }
+            rolesToAssign = await this.lockActiveRolesForShare(tx, [
+              DEFAULT_BUYER_ROLE_ID,
+            ]);
           }
 
           const created = await tx.user_info.create({
@@ -693,13 +689,10 @@ export class UserRepository {
           throw new NotFoundException('用户不存在');
         }
 
+        // 以 FOR SHARE 按 id ASC 锁定目标角色，与并发 DELETE /admin/roles/:id 的 FOR UPDATE 互斥
         const validRoles: UserRoleSummaryDto[] =
           uniqueRoleIds.length > 0
-            ? await tx.role_info.findMany({
-                where: { id: { in: uniqueRoleIds }, is_del: false },
-                select: { id: true, role_name: true },
-                orderBy: { id: 'asc' },
-              })
+            ? await this.lockActiveRolesForShare(tx, uniqueRoleIds)
             : [];
         if (validRoles.length !== uniqueRoleIds.length) {
           throw new BadRequestException('存在无效或已删除的角色 ID');
@@ -816,5 +809,30 @@ export class UserRepository {
       SELECT id FROM user_info WHERE id = ${userId} AND is_del = 0 FOR UPDATE
     `;
     return users.length > 0;
+  }
+
+  private async lockActiveRolesForShare(
+    tx: Prisma.TransactionClient,
+    roleIds: number[],
+  ): Promise<UserRoleSummaryDto[]> {
+    const sortedIds = [...new Set(roleIds)].sort((a, b) => a - b);
+    if (sortedIds.length === 0) {
+      return [];
+    }
+    const rows = await tx.$queryRaw<
+      Array<{ id: number | bigint; role_name: string }>
+    >(
+      Prisma.sql`
+        SELECT id, role_name
+        FROM role_info
+        WHERE id IN (${Prisma.join(sortedIds)}) AND is_del = 0
+        ORDER BY id ASC
+        FOR SHARE
+      `,
+    );
+    return rows.map((row) => ({
+      id: Number(row.id),
+      role_name: row.role_name,
+    }));
   }
 }

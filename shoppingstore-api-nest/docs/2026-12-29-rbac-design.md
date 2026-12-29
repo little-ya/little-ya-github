@@ -144,25 +144,25 @@ shoppingstore-api-nest/src/rbac/
 - `GET /admin/permissions/tree`：同上，放行持有 `permissionInfo:getPermissionTreeData` 或 `rolePermissionInfo:savePermission` 其一的操作者，否则抛 `403`。
 - 其余接口直接使用 `@Permissions(...)` 声明，由全局 `PermissionsGuard` 拦截。
 
-### 5.2 并发唯一性保护（共享 `AdvisoryLockService` + `RbacLockService`）
+### 5.2 并发唯一性保护（共享 `AdvisoryLockService` + 独立锁池物理断连兜底）
 因 `role_info.role_name` 与 `permission_info.permission_key` 暂未建 DB 唯一索引，将原 [account-lock.service.ts](../src/auth/account-lock.service.ts) 抽离为全局共享的 [advisory-lock.service.ts](../src/prisma/advisory-lock.service.ts)（由 `PrismaModule` 导出），`AccountLockService` 与 `RbacLockService` 共享同一套并发槽位信号量：
-- 进程内按 `namespace + normalizedKey` 串行，全局共享最大 4 并发槽位（默认 10 连接池下最多占 4 个外层持锁会话 + 4 个内层嵌套读写事务 = 8 连接，恒留 ≥ 2 条连接防连接池自死锁）；
-- MySQL 侧通过独立锁事务调用 `GET_LOCK(CONCAT(prefix, LEFT(SHA2(WEIGHT_STRING(CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci), 256), 32)), 3)`，与 MySQL `utf8mb4_general_ci` 排序规则一致；外层锁事务超时设为 `15s`，内层嵌套事务显式约束 `maxWait: 1.5s, timeout: 4s`，保证最坏路径仍保留 ≥ 6.5s 余量完成 `RELEASE_LOCK`（释放失败记录 `error` 告警）；
-- 锁前缀隔离：`auth:reg:` 用于账号、`rbac:role:` 用于角色名、`rbac:perm:` 用于权限标识；单次请求最多持有 1 把命名锁，杜绝命名锁层死锁；
-- 内层判重与写入通过独立连接提交完成后再 `RELEASE_LOCK`，消除 MVCC 未提交窗口，并兜底捕获 Prisma `P2002` 转 `409 Conflict`。
+- **锁池与业务池物理隔离**：真实 MySQL 环境下通过 [prisma.service.ts](../src/prisma/prisma.service.ts) 懒加载独立的 4 连接小型 `mariadb` 锁连接池承载 `GET_LOCK` / `RELEASE_LOCK`，不占用 Prisma 业务连接池，也不再依赖假事务钉连接（杜绝慢查询触发 `P2028`）；
+- **会话锁防泄漏兜底**：正常执行完 `fn()` 后带 3s 超时执行 `RELEASE_LOCK` 并归还连接；一旦 `RELEASE_LOCK` 失败、超时、返回非 `1` 或 `GET_LOCK` 阶段异常，**立即调用 `conn.destroy()` 物理断开 TCP 连接**，MySQL 服务端毫秒级自动释放该会话全部命名锁，绝不向池中归还持锁连接；离线单测/E2E（mock `PrismaService`）自动回退事务模拟路径；
+- 进程内按 `namespace + normalizedKey` 串行，全局共享最大 4 并发槽位；
+- MySQL 侧通过 `GET_LOCK(CONCAT(prefix, LEFT(SHA2(WEIGHT_STRING(CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci), 256), 32)), 3)` 对齐 `utf8mb4_general_ci` 排序规则，锁前缀隔离为 `auth:reg:`、`rbac:role:`、`rbac:perm:`，单次请求最多持 1 把命名锁，并兜底捕获 Prisma `P2002` 转 `409 Conflict`；
 - **历史重复 `permission_key` 兼容**：`PATCH /admin/permissions/:id` 仅当未传入 `permission_key` 或传入值与当前值完全一致（`===`）时跳过判重，避免历史库残留重复（如 id=41 与 id=45 均为 `firstPage:getListByPage`）阻断编辑其他字段；一旦 `permission_key` 发生变化（含组合变音符差异），一律交给 MySQL 自身排序规则执行 `id != targetId` 判重，冲突返回 `409`。
 
 ### 5.3 事务行锁顺序与并发互斥
-所有多表事务统一采用 `ReadCommitted` 隔离级别，行锁顺序严格遵循：**`user_info(operatorId)`（仅防自锁写事务） → `role_info`（`id ASC`） → `permission_info`（`id ASC`） → 关联表**。该锁序与 `UserRepository` 既有的 `user_info → role_info → user_role_info` 完全同向，既消除 AB-BA 死锁，又串行化同一操作者并发删除/修改自己多个角色的防自锁写偏斜（若操作者已被软删则直接返回 `401`）：
+所有多表事务统一采用 `ReadCommitted` 隔离级别，行锁顺序严格遵循：**`user_info(operatorId)`（仅防自锁写事务） → `role_info`（`id ASC`） → `permission_info`（`id ASC`） → 关联表**。该锁序与 `UserRepository` 的 `user_info → role_info(FOR SHARE, id ASC) → user_role_info` 完全同向，既消除 AB-BA 死锁，又彻底防止单管理员与双管理员并发写偏斜：
 1. **`PUT /admin/roles/:id/permissions`**：
-   - `FOR UPDATE` 锁定 `user_info(operatorId)`（不存在/已删 `401`），再 `FOR UPDATE` 锁定 `role_info(id)`（不存在 `404`）；
-   - 若 `uniquePermissionIds.length > 0`，按 `id ASC` 执行 `SELECT id, permission_name, permission_key, permission_type FROM permission_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与并发 `DELETE /admin/permissions/:id` 互斥；匹配数不足抛 `400`；
-   - 执行防自锁校验；
+   - `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）；若操作者持有目标角色，按 `id ASC` 一次性 `FOR UPDATE` 锁定操作者持有的全部有效角色（防止双管理员同时清空各自共享的角色 A/B 导致双方失权），否则锁定目标 `role_info(id)`（不存在 `404`）；
+   - 若 `uniquePermissionIds.length > 0`，按 `id ASC` 执行 `SELECT ... FROM permission_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与并发 `DELETE /admin/permissions/:id` 互斥；匹配数不足抛 `400`；
+   - 锁后重读最新绑定与权限执行防自锁校验；
    - 差量更新 `role_permission_info`（保留目标集首条有效行，软删移出项及历史重复有效行并写 `deleted_by = operatorId`，批量插入新增项并写 `created_by = operatorId`）。
 2. **`DELETE /admin/roles/:id`**：
    - 前置校验 `id === DEFAULT_BUYER_ROLE_ID`（`2`）直接抛 `409 Conflict('默认买家角色不可删除')`；
-   - 事务内依次 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）与 `role_info(id)`（不存在 `404`）；
-   - 执行防自锁校验；
+   - 事务内 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`），若操作者持有目标角色则按 `id ASC` 一次性 `FOR UPDATE` 锁定其全部有效角色（防止双管理员同时删共享角色 A/B），否则锁定目标 `role_info(id)`（不存在 `404`）；
+   - 锁后重读最新权限执行防自锁校验；
    - 软删 `role_info(id)`，并级联软删该角色关联的 `user_role_info` 与 `role_permission_info`（均写 `is_del = true, deleted_by = operatorId`）。
 3. **`POST /admin/permissions`**：
    - 持有 `rbac:perm:` 命名锁；
@@ -170,13 +170,13 @@ shoppingstore-api-nest/src/rbac/
 4. **`PATCH /admin/permissions/:id`**：
    - 若请求传入了 `permission_key`，外层持有新 key 的 `rbac:perm:` 命名锁；
    - 事务内：
-     - 若传入了 `permission_key`，先 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`，串行化该操作者的防自锁校验）；
+     - 若传入了 `permission_key`，先 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）；
      - 若传入非零 `parent_id`：按 `id ASC` `FOR UPDATE` 锁定全部有效 `permission_info`（参考 `ClassificationRepository.updateActive`），先检查目标 `id` 存在（否则 `404`），再校验 `parent_id !== id`、父节点存在、且从 `parent_id` 向上追溯祖先链不经过 `id`（防环，违例抛 `400`）；
-     - 否则 `FOR UPDATE` 锁定目标 `permission_info(id)`（不存在 `404`）；
-     - 若 `permission_key` 逻辑键发生变化：判重 `id != targetId AND is_del = 0`（冲突 `409`）；若原值属防自锁保护 key 且新值与原值精确不等，执行防自锁校验（`409`）；
+     - 否则若传入 `permission_key`，按 `id ASC` `FOR UPDATE` 锁定目标行与全部受保护权限行（防止双管理员同时改名两条受保护权限）；若未改 key，仅 `FOR UPDATE` 锁定目标行（不存在 `404`）；
+     - 若 `permission_key` 与当前值字节不等：判重 `id != targetId AND is_del = 0`（冲突 `409`）；若原值属防自锁保护 key，执行防自锁校验（`409`）；
      - 更新并写 `updated_by = operatorId`。
 5. **`DELETE /admin/permissions/:id`**：
-   - 事务内依次 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）与 `permission_info(id)`（不存在 `404`）；
+   - 事务内依次 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`），再按 `id ASC` `FOR UPDATE` 锁定目标行及全部受保护权限行（不存在 `404`）；
    - 校验子权限：`count({ where: { parent_id: id, is_del: false, id: { not: id } } })`（显式排除 `id === parent_id`，兼容历史自引用脏数据如 id=41 可被正常删除清理）；若 `> 0` 抛 `409 Conflict('该权限下存在未删除的子权限，无法删除')`；
    - 执行防自锁校验；
    - 软删 `permission_info(id)` 并级联软删关联 `role_permission_info`（均写 `is_del = true, deleted_by = operatorId`）。
@@ -230,7 +230,7 @@ shoppingstore-api-nest/src/rbac/
 
 ## 8. 风险、取舍与回滚
 
-- **并发建号/授角色与删角色跨模块竞态**：`user.repository.ts` 的 `replaceUserRoles` 校验角色存在性时未对 `role_info` 加 `FOR SHARE` 锁；极端并发下若同时删除角色并给某用户分配该角色，外键检查在删除提交前通过仍可能写入一条指向已软删角色的 `user_role_info`。由于 `AuthService`、`UserRepository` 所有读路径均强制过滤 `role_info: { is_del: false }`，该极端情况不会造成任何越权或功能异常；如后续进一步收紧，只需在 `UserRepository.replaceUserRoles` 将角色查询改为 `FOR SHARE` 即可。
-- **MySQL 命名锁连接占用**：`AccountLockService` 与 `RbacLockService` 共享全局 `AdvisoryLockService` 的 4 并发槽位信号量（外层 `15s` 超时、内层 `1.5s maxWait / 4s timeout`、`3s` 锁等待），保护默认 10 连接池不自死锁且留足 `RELEASE_LOCK` 释放余量；单机多实例同样生效（MySQL 实例级锁）。
+- **跨模块角色删除与用户绑定的并发互斥**：`UserRepository.createByAdmin` 与 `UserRepository.replaceUserRoles` 均已升级为 `SELECT ... FROM role_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与 `DELETE /admin/roles/:id` 的 `FOR UPDATE` 同向锁序互斥，杜绝写入指向已软删角色的残留绑定行。
+- **MySQL 命名锁与连接隔离**：`AccountLockService` 与 `RbacLockService` 共享全局 `AdvisoryLockService` 的 4 并发槽位与独立 4 连接锁池，释放异常/超时时直接物理 `conn.destroy()`，杜绝连接池自死锁与会话级命名锁泄漏；单机多实例同样生效（MySQL 实例级锁）。
 - **无缓存实时查库**：权限变更与角色删除立即在下次请求生效，无需缓存失效机制；当前 RBAC 表仅几十行，实测延迟可忽略。
 - **回滚方案**：本模块完全零 DDL，且与现有路由零冲突；回滚只需撤销对应提交，数据库无任何不可逆状态变更。

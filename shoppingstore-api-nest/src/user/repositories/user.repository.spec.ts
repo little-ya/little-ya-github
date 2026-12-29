@@ -131,12 +131,9 @@ describe('UserRepository', () => {
     const now = new Date('2026-12-28T00:00:00Z');
     prisma.$queryRaw
       .mockResolvedValueOnce([{ locked: 1 }])
+      .mockResolvedValueOnce([{ id: 2, role_name: 'buyer' }])
       .mockResolvedValueOnce([{ released: 1 }]);
     prisma.user_info.findFirst.mockResolvedValueOnce(null);
-    prisma.role_info.findFirst.mockResolvedValueOnce({
-      id: 2,
-      role_name: 'buyer',
-    });
     prisma.user_info.create.mockResolvedValueOnce({
       id: 50,
       account: 'staff01',
@@ -167,11 +164,9 @@ describe('UserRepository', () => {
   it('rejects createByAdmin with BadRequestException when any explicit role_id is invalid', async () => {
     prisma.$queryRaw
       .mockResolvedValueOnce([{ locked: 1 }])
+      .mockResolvedValueOnce([{ id: 1, role_name: 'admin' }])
       .mockResolvedValueOnce([{ released: 1 }]);
     prisma.user_info.findFirst.mockResolvedValueOnce(null);
-    prisma.role_info.findMany.mockResolvedValueOnce([
-      { id: 1, role_name: 'admin' },
-    ]);
 
     await expect(
       repository.createByAdmin({
@@ -227,11 +222,12 @@ describe('UserRepository', () => {
   });
 
   it('diffs roles, deduplicates historical active rows, and inserts only new roles in replaceUserRoles', async () => {
-    prisma.$queryRaw.mockResolvedValueOnce([{ id: 8 }]);
-    prisma.role_info.findMany.mockResolvedValueOnce([
-      { id: 1, role_name: 'admin' },
-      { id: 3, role_name: 'ops' },
-    ]);
+    prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 8 }])
+      .mockResolvedValueOnce([
+        { id: 1, role_name: 'admin' },
+        { id: 3, role_name: 'ops' },
+      ]);
     // 历史存在重复的 role_id=1（id=10 和 id=11）以及即将移除的 role_id=2（id=12）
     prisma.user_role_info.findMany.mockResolvedValueOnce([
       { id: 10, role_id: 1 },

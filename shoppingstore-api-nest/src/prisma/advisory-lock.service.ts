@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
-import { PrismaService } from './prisma.service.js';
+import {
+  type AdvisoryLockConnection,
+  type AdvisoryLockPool,
+  PrismaService,
+} from './prisma.service.js';
 
-// 外层会话锁等待 3s；内层事务受 NESTED_LOCKED_TX_OPTIONS 限制最多 5.5s（1.5s maxWait + 4s timeout），
-// 外层承载锁会话超时设为 15s，确保即使最坏路径也至少保留 6.5s 余量完成 RELEASE_LOCK
 export const ADVISORY_LOCK_WAIT_SECONDS = 3;
 export const ADVISORY_LOCK_TX_TIMEOUT_MS = 15_000;
-// 全局共享信号量：默认 10 连接池下最多 4 个外层持锁会话 + 最多 4 个内层嵌套读写事务 = 8 连接，
-// 始终保留至少 2 条空闲连接供常规查询与避免连接池自死锁
+export const ADVISORY_LOCK_RELEASE_TIMEOUT_MS = 3_000;
 export const MAX_CONCURRENT_ADVISORY_LOCKS = 4;
 
 export const NESTED_LOCKED_TX_OPTIONS = {
@@ -55,6 +56,39 @@ export function isPrismaUniqueError(error: unknown): boolean {
   );
 }
 
+const GET_LOCK_SQL = `
+  SELECT
+    GET_LOCK(
+      CONCAT(
+        ?,
+        LEFT(
+          SHA2(
+            WEIGHT_STRING(
+              CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
+            ),
+            256
+          ),
+          32
+        )
+      ),
+      ?
+    ) AS locked,
+    CONCAT(
+      ?,
+      LEFT(
+        SHA2(
+          WEIGHT_STRING(
+            CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci
+          ),
+          256
+        ),
+        32
+      )
+    ) AS lockKey
+`;
+
+const RELEASE_LOCK_SQL = 'SELECT RELEASE_LOCK(?) AS released';
+
 @Injectable()
 export class AdvisoryLockService {
   private readonly logger = new Logger(AdvisoryLockService.name);
@@ -90,13 +124,193 @@ export class AdvisoryLockService {
     txTimeoutMs: number,
     fn: () => Promise<T>,
   ): Promise<T> {
+    const lockPool = await this.tryResolveDedicatedLockPool();
+    if (lockPool) {
+      return this.withDedicatedConnectionLock(
+        lockPool,
+        namespace,
+        trimmedKey,
+        duplicateMessage,
+        busyMessage,
+        fn,
+      );
+    }
+
+    // 离线单测 / E2E 中注入的是简化 mock PrismaService（无独立锁池）时走事务回退路径
+    return this.withTransactionFallbackLock(
+      namespace,
+      trimmedKey,
+      duplicateMessage,
+      busyMessage,
+      txTimeoutMs,
+      fn,
+    );
+  }
+
+  private async tryResolveDedicatedLockPool(): Promise<AdvisoryLockPool | null> {
+    const maybeProvider = this.prisma as Partial<{
+      getAdvisoryLockPool: () => Promise<AdvisoryLockPool>;
+    }>;
+    if (typeof maybeProvider.getAdvisoryLockPool !== 'function') {
+      return null;
+    }
+    return maybeProvider.getAdvisoryLockPool();
+  }
+
+  private async withDedicatedConnectionLock<T>(
+    lockPool: AdvisoryLockPool,
+    namespace: string,
+    trimmedKey: string,
+    duplicateMessage: string,
+    busyMessage: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const fallbackLogKey = buildAdvisoryLockKey(namespace, trimmedKey);
+    const conn = await lockPool.getConnection();
+    let lockAcquired = false;
+    let resolvedLockKey = fallbackLogKey;
+    let mustDestroyConnection = false;
+
+    try {
+      const lockRows = await conn.query<
+        Array<{ locked: number | bigint | null; lockKey?: string | null }>
+      >(GET_LOCK_SQL, [
+        namespace,
+        trimmedKey,
+        ADVISORY_LOCK_WAIT_SECONDS,
+        namespace,
+        trimmedKey,
+      ]);
+
+      if (Number(lockRows[0]?.locked) !== 1) {
+        throw new ConflictException(busyMessage);
+      }
+
+      lockAcquired = true;
+      if (
+        typeof lockRows[0]?.lockKey === 'string' &&
+        lockRows[0].lockKey.length > 0
+      ) {
+        resolvedLockKey = lockRows[0].lockKey;
+      }
+
+      try {
+        return await fn();
+      } catch (error) {
+        if (isPrismaUniqueError(error)) {
+          throw new ConflictException(duplicateMessage);
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (!lockAcquired && !(error instanceof ConflictException)) {
+        // GET_LOCK 查询中途异常（例如网络超时或中断）时锁状态未知，强制销毁连接避免归还持锁会话
+        mustDestroyConnection = true;
+      }
+      throw error;
+    } finally {
+      if (lockAcquired) {
+        const released = await this.releaseLockWithTimeout(
+          conn,
+          resolvedLockKey,
+        );
+        if (!released) {
+          mustDestroyConnection = true;
+        }
+      }
+
+      if (mustDestroyConnection) {
+        try {
+          conn.destroy();
+        } catch (destroyError) {
+          this.logger.error(
+            `Failed to destroy lock connection for ${resolvedLockKey}: ${
+              destroyError instanceof Error
+                ? destroyError.message
+                : String(destroyError)
+            }`,
+          );
+        }
+      } else {
+        try {
+          await conn.release();
+        } catch (releaseConnError) {
+          this.logger.error(
+            `Failed to return lock connection for ${resolvedLockKey}, destroying connection: ${
+              releaseConnError instanceof Error
+                ? releaseConnError.message
+                : String(releaseConnError)
+            }`,
+          );
+          try {
+            conn.destroy();
+          } catch {
+            // 忽略二次销毁异常
+          }
+        }
+      }
+    }
+  }
+
+  private async releaseLockWithTimeout(
+    conn: AdvisoryLockConnection,
+    lockKey: string,
+  ): Promise<boolean> {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const rows = await Promise.race([
+        conn.query<Array<{ released: number | bigint | null }>>(
+          RELEASE_LOCK_SQL,
+          [lockKey],
+        ),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(
+              new Error(
+                `RELEASE_LOCK timed out after ${ADVISORY_LOCK_RELEASE_TIMEOUT_MS}ms`,
+              ),
+            );
+          }, ADVISORY_LOCK_RELEASE_TIMEOUT_MS);
+          timeoutHandle.unref();
+        }),
+      ]);
+
+      if (Number(rows[0]?.released) === 1) {
+        return true;
+      }
+      this.logger.error(
+        `Unexpected RELEASE_LOCK result (${String(rows[0]?.released)}) for ${lockKey}; destroying lock connection`,
+      );
+      return false;
+    } catch (releaseError) {
+      this.logger.error(
+        `Failed to release MySQL advisory lock ${lockKey}, destroying lock connection: ${
+          releaseError instanceof Error
+            ? releaseError.message
+            : String(releaseError)
+        }`,
+      );
+      return false;
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+    }
+  }
+
+  private async withTransactionFallbackLock<T>(
+    namespace: string,
+    trimmedKey: string,
+    duplicateMessage: string,
+    busyMessage: string,
+    txTimeoutMs: number,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     const fallbackLogKey = buildAdvisoryLockKey(namespace, trimmedKey);
 
     try {
       return await this.prisma.$transaction(
         async (lockTx) => {
-          // 使用 MySQL 自身 utf8mb4_general_ci 排序权重（WEIGHT_STRING）计算锁键并同时返回，
-          // 确保 GET_LOCK、RELEASE_LOCK 与告警日志使用完全一致的锁名
           const lockRows = await lockTx.$queryRaw<
             Array<{
               locked: number | bigint | null;
@@ -149,7 +363,7 @@ export class AdvisoryLockService {
               await lockTx.$queryRaw`SELECT RELEASE_LOCK(${resolvedLockKey})`;
             } catch (releaseError) {
               this.logger.error(
-                `Failed to release MySQL advisory lock ${resolvedLockKey} (session lock may linger until connection reset): ${
+                `Failed to release MySQL advisory lock ${resolvedLockKey}: ${
                   releaseError instanceof Error
                     ? releaseError.message
                     : String(releaseError)

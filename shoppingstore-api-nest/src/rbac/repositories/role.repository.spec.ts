@@ -80,9 +80,13 @@ describe('RoleRepository', () => {
       $queryRaw: vi
         .fn()
         .mockResolvedValueOnce([{ id: 1 }])
-        .mockResolvedValueOnce([{ id: 1 }]),
+        .mockResolvedValueOnce([{ id: 1 }])
+        .mockResolvedValueOnce([{ id: 5 }]), // lockProtectedPermissionsForShare
       user_role_info: {
-        findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([{ role_id: 1 }])
+          .mockResolvedValueOnce([{ role_id: 1 }]),
         updateMany: vi.fn(),
       },
       role_permission_info: {
@@ -184,6 +188,9 @@ describe('RoleRepository', () => {
         .fn()
         .mockResolvedValueOnce([{ id: 1 }])
         .mockResolvedValueOnce([]),
+      user_role_info: {
+        findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
+      },
     };
     const repo1 = new RoleRepository(
       {
@@ -210,6 +217,9 @@ describe('RoleRepository', () => {
             permission_type: 1,
           },
         ]),
+      user_role_info: {
+        findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
+      },
     };
     const repo2 = new RoleRepository(
       {
@@ -229,9 +239,20 @@ describe('RoleRepository', () => {
       $queryRaw: vi
         .fn()
         .mockResolvedValueOnce([{ id: 1 }])
-        .mockResolvedValueOnce([{ id: 1 }]),
+        .mockResolvedValueOnce([{ id: 1 }])
+        .mockResolvedValueOnce([
+          {
+            id: 6,
+            permission_name: '角色授权',
+            permission_key: 'rolePermissionInfo:savePermission',
+            permission_type: 2,
+          },
+        ]), // lockActivePermissionsForShare(protectedKeys)
       user_role_info: {
-        findMany: vi.fn().mockResolvedValue([{ role_id: 1 }]),
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([{ role_id: 1 }])
+          .mockResolvedValueOnce([{ role_id: 1 }]),
       },
       role_permission_info: {
         findMany: vi.fn(),
