@@ -170,7 +170,7 @@ shoppingstore-api-nest/src/rbac/
    - 事务内：
      - 若传入了 `permission_key`，先 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）；
      - 若传入非零 `parent_id` 或传入了 `permission_key`：按 `id ASC` `FOR UPDATE` 锁定全部 `permission_info` 行（含软删行与最小 id 锚点行，与并发创建锚点锁及 `PUT /admin/roles/:id/permissions` 的 `FOR SHARE` 互斥）；先检查目标 `id` 存在（否则 `404`）；传入非零 `parent_id` 时校验 `parent_id !== id`、父节点存在、且从 `parent_id` 向上追溯祖先链不经过 `id`（防环，违例抛 `400`）；
-     - 否则（未改 key 且不改父级），仅 `FOR UPDATE` 锁定目标行（不存在 `404`）；
+     - 否则（未传非零 `parent_id` 且未传 `permission_key`），仅 `FOR UPDATE` 锁定目标行（不存在 `404`）；
      - 若 `permission_key` 与当前值字节不等：先执行已绑定权限改名授权校验（目标权限存在任意未软删角色有效绑定时，操作者须同时持有 `rolePermissionInfo:savePermission`，否则 `403`）；判重 `id != targetId AND is_del = 0`（冲突 `409`）；若原值属防自锁保护 key，执行防自锁校验（`409`）；
      - 更新并写 `updated_by = operatorId`。
 5. **`DELETE /admin/permissions/:id`**：
@@ -234,5 +234,6 @@ shoppingstore-api-nest/src/rbac/
 - **跨模块角色删除与用户绑定的并发互斥**：`UserRepository.createByAdmin` 与 `UserRepository.replaceUserRoles` 均已升级为 `SELECT ... FROM role_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与 `DELETE /admin/roles/:id` 的 `FOR UPDATE` 同向锁序互斥，杜绝写入指向已软删角色的残留绑定行。
 - **单会话事务内行锁（替代独立命名锁池）**：所有唯一性写操作均在单一 InnoDB 事务内通过主键最小锚点行 `FOR UPDATE` 互斥（空表自动回退 `RepeatableRead` + 死锁重试），锁与事务同生共死，彻底消除双连接断连提交重复数据与会话锁泄漏；单机多实例均生效。
 - **锚点行串行化取舍**：不同账号的注册/改账号、不同角色的创建/改名均竞争同一张表的最小 id 锚点行，高并发写入时会串行等待；等待超过事务 `maxWait: 2s / timeout: 8s` 或锁超时统一返回 `409 Conflict(busyMessage)`。当前 RBAC 管理与注册写入频率低，可接受该吞吐取舍；若后续成为热点，可改为按业务键哈希槽位行加锁或补充 DB 唯一索引。
+- **空表回退覆盖缺口**：`user_info`/`role_info`/`permission_info` 为空表时的 `RepeatableRead` 间隙锁与 `P2034`/`1213` 重试目前仅由离线单测覆盖，真实 MySQL 并发集成套件基于非空种子表；全新空库首次并发写入场景待后续补充真实库用例。
 - **无缓存实时查库**：权限变更与角色删除立即在下次请求生效，无需缓存失效机制；当前 RBAC 表仅几十行，实测延迟可忽略。
 - **回滚方案**：本模块完全零 DDL，且与现有路由零冲突；回滚只需撤销对应提交，数据库无任何不可逆状态变更。

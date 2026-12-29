@@ -128,6 +128,7 @@ describe('transaction-lock.util', () => {
     for (const busyError of [
       { code: 'P2034' },
       { code: 'P2028' },
+      { code: 'P2024' },
       { errno: 1213 },
       new Error('Socket timeout'),
     ]) {

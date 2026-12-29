@@ -92,12 +92,13 @@ export function isPrismaTransactionTimeoutError(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    (error as { code?: unknown }).code === 'P2028'
+    ((error as { code?: unknown }).code === 'P2028' ||
+      (error as { code?: unknown }).code === 'P2024')
   ) {
     return true;
   }
   if (error instanceof Error) {
-    return /transaction already closed|transaction.*expired|P2028/i.test(
+    return /transaction already closed|transaction.*expired|P2028|P2024|Timed out fetching/i.test(
       error.message,
     );
   }
@@ -115,7 +116,7 @@ export function isDriverConnectionTimeoutError(error: unknown): boolean {
     return true;
   }
   if (error instanceof Error) {
-    return /socket timeout|timed out|timeout|ECONNRESET|ETIMEDOUT|PROTOCOL_CONNECTION_LOST/i.test(
+    return /socket timeout|Timed out fetching|ECONNRESET|ETIMEDOUT|PROTOCOL_CONNECTION_LOST/i.test(
       error.message,
     );
   }
