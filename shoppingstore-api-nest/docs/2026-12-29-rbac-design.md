@@ -53,7 +53,7 @@
 ### 目录结构
 ```text
 shoppingstore-api-nest/src/rbac/
-├── rbac.module.ts                        # 导入 PrismaModule、AuthModule，注册 Controllers/Services/Repositories/Lock
+├── rbac.module.ts                        # 导入 PrismaModule、AuthModule，注册 Controllers/Services/Repositories
 ├── rbac.constants.ts                     # DEFAULT_BUYER_ROLE_ID、MAX_ASSIGNABLE_PERMISSIONS、权限类型与自锁保护常量
 ├── controllers/
 │   ├── admin-role.controller.ts          # /admin/roles*（8 个接口）
@@ -114,7 +114,7 @@ shoppingstore-api-nest/src/rbac/
 | `GET /admin/permissions/tree` | `permissionInfo:getPermissionTreeData` **或** `rolePermissionInfo:savePermission` | 无 | `200` `AdminPermissionTreeNodeDto[]`（按 `sort ASC, id ASC` 排序，含 `children`、防环） | `401`, `403` |
 | `GET /admin/permissions/:id` | `permissionInfo:getPermissionTreeData` | Param `id`（正整数） | `200` `AdminPermissionItemDto` | `400`, `401`, `403`, `404` |
 | `POST /admin/permissions` | `permissionInfo:add` | Body `CreatePermissionDto`（见下） | `201` `AdminPermissionItemDto` | `400`（校验失败或父权限不存在）, `401`, `403`, `409`（`permission_key` 重复） |
-| `PATCH /admin/permissions/:id` | `permissionInfo:update` | Param `id`; Body `UpdatePermissionDto`（至少提供 1 个字段，否则 `400`） | `200` `AdminPermissionItemDto` | `400`（父权限不存在或构成环）, `401`, `403`, `404`, `409`（`permission_key` 冲突或导致操作者自锁） |
+| `PATCH /admin/permissions/:id` | `permissionInfo:update` | Param `id`; Body `UpdatePermissionDto`（至少提供 1 个字段，否则 `400`） | `200` `AdminPermissionItemDto` | `400`（父权限不存在或构成环）, `401`, `403`（缺 `permissionInfo:update`，或修改已绑定角色权限的 `permission_key` 但缺 `rolePermissionInfo:savePermission`）, `404`, `409`（`permission_key` 冲突或导致操作者自锁） |
 | `DELETE /admin/permissions/:id` | `permissionInfo:deleteById` | Param `id` | `200` `{ id, deleted: true }`（级联软删关联 `role_permission_info`） | `400`, `401`, `403`, `404`, `409`（存在未删除子权限或导致操作者自锁） |
 
 ### 4.3 DTO 字段与校验规则
@@ -144,8 +144,8 @@ shoppingstore-api-nest/src/rbac/
 
 ### 5.2 并发唯一性保护（单会话事务内 InnoDB 锚点行锁，零 DDL）
 因 `role_info.role_name`、`permission_info.permission_key` 与 `user_info.account` 暂未建 DB 唯一索引，且双连接命名锁在锁连接意外断开时无法阻断业务连接继续提交，统一通过 [transaction-lock.util.ts](../src/prisma/transaction-lock.util.ts) 将唯一性互斥锁与判重/写入绑定在**同一 InnoDB 数据库事务与同一连接会话**内：
-- **单会话原子性（断连必回滚，零锁泄漏）**：`RoleRepository.createRole/updateRole`、`PermissionRepository.createPermission`、`AuthService.register` 与 `UserRepository.createByAdmin/updateByAdmin`（改账号）在单一 `ReadCommitted` 事务（`maxWait: 2s / timeout: 10s`）内先执行 `SELECT id FROM <table> ORDER BY id ASC LIMIT 1 FOR UPDATE`（不按 `is_del` 过滤，因三张表仅做软删且主键自增，`MIN(id)` 锚点行恒存在且 O(1) 主键定位）后再判重写入；`PermissionRepository.updatePermission`（改 `permission_key`）则先锁 `user_info(operatorId) FOR UPDATE` 再按 `id ASC FOR UPDATE` 锁定 `permission_info` 全表（含最小 `id` 锚点行）。连接断开即由 MySQL 自动回滚事务并释放行锁，物理上杜绝失锁提交与会话锁泄漏；
-- **空表回退与异常映射**：若极端空表（0 行）场景锚点查询返回空，自动回退 `RepeatableRead` 间隙锁并最多重试 3 次 `P2034`/`1213` 死锁；统一捕获 Prisma `P2002` 与 InnoDB `1205`（锁等待超时）转为 `409 Conflict`；
+- **单会话原子性（断连必回滚，零锁泄漏）**：`RoleRepository.createRole/updateRole`、`PermissionRepository.createPermission`、`AuthService.register` 与 `UserRepository.createByAdmin/updateByAdmin`（改账号）在单一 `ReadCommitted` 事务（`maxWait: 2s / timeout: 8s`，严格小于主连接池 `socketTimeout: 10s`）内先执行 `SELECT id FROM <table> ORDER BY id ASC LIMIT 1 FOR UPDATE`（不按 `is_del` 过滤，因三张表仅做软删且主键自增，`MIN(id)` 锚点行恒存在且 O(1) 主键定位）后再判重写入；`PermissionRepository.updatePermission`（改 `permission_key`）则先锁 `user_info(operatorId) FOR UPDATE` 再按 `id ASC FOR UPDATE` 锁定 `permission_info` 全表（含最小 `id` 锚点行）。连接断开即由 MySQL 自动回滚事务并释放行锁，物理上杜绝失锁提交与会话锁泄漏；
+- **空表回退与异常映射**：若极端空表（0 行）场景锚点查询返回空，自动回退 `RepeatableRead` 间隙锁并最多重试 3 次 `P2034`/`1213` 死锁；统一捕获 Prisma `P2002` 映射为重复 `409`，并将 InnoDB `1205`/`1213`、Prisma `P2034`/`P2028` 以及等待锁期间的驱动 socket/连接超时统一映射为 `409 Conflict(busyMessage)`；
 - **主连接池有界超时**：业务主连接池（`@prisma/adapter-mariadb`）配置 `connectTimeout: 2s / acquireTimeout: 5s / socketTimeout: 10s / minimumIdle: 0 / idleTimeout: 5s`（`idleTimeout < socketTimeout` 避免空闲连接误触），确保挂起的 SQL、`COMMIT` 或 `ROLLBACK` 必在有界时间内由底层 TCP 熔断终止；
 - **历史重复 `permission_key` 兼容**：`PATCH /admin/permissions/:id` 仅当未传入 `permission_key` 或传入值与当前值完全一致（`===`）时跳过判重，避免历史库残留重复（如 id=41 与 id=45 均为 `firstPage:getListByPage`）阻断编辑其他字段；一旦 `permission_key` 发生变化（含组合变音符差异），一律交给 MySQL 自身排序规则执行 `id != targetId` 判重，冲突返回 `409`；
 - **已绑定权限改名越权防护**：`PATCH /admin/permissions/:id` 实质修改 `permission_key` 时，在持有 `user_info(operatorId) FOR UPDATE` 与 `permission_info FOR UPDATE`（互斥于并发角色授权 `FOR SHARE`）期间，检查目标权限是否被任意未软删角色有效绑定；若已绑定，则同事务校验操作者必须同时持有 `rolePermissionInfo:savePermission`，否则返回 `403 Forbidden`。
@@ -164,15 +164,14 @@ shoppingstore-api-nest/src/rbac/
    - 锁后重读最新权限执行防自锁校验；
    - 软删 `role_info(id)`，并级联软删该角色关联的 `user_role_info` 与 `role_permission_info`（均写 `is_del = true, deleted_by = operatorId`）。
 3. **`POST /admin/permissions`**：
-   - 持有 `rbac:perm:` 命名锁；
-   - 事务内：若 `parent_id > 0`，`SELECT id FROM permission_info WHERE id = ? AND is_del = 0 FOR SHARE` 校验父权限存在（与并发删父权限互斥，不存在抛 `400`）；判重 `permission_key`（存在抛 `409`）；插入并写 `created_by = operatorId`。
+   - 事务内（`withAnchorRowLockedTransaction`，`ReadCommitted`，`maxWait: 2s / timeout: 8s`）先执行 `SELECT id FROM permission_info ORDER BY id ASC LIMIT 1 FOR UPDATE` 锁定锚点行，与并发权限创建/改名互斥；
+   - 若 `parent_id > 0`，`SELECT id FROM permission_info WHERE id = ? AND is_del = 0 FOR SHARE` 校验父权限存在（与并发删父权限互斥，不存在抛 `400`）；判重 `permission_key`（存在抛 `409`）；插入并写 `created_by = operatorId`。
 4. **`PATCH /admin/permissions/:id`**：
-   - 若请求传入了 `permission_key`，外层持有新 key 的 `rbac:perm:` 命名锁；
    - 事务内：
      - 若传入了 `permission_key`，先 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`）；
-     - 若传入非零 `parent_id`：按 `id ASC` `FOR UPDATE` 锁定全部有效 `permission_info`（参考 `ClassificationRepository.updateActive`），先检查目标 `id` 存在（否则 `404`），再校验 `parent_id !== id`、父节点存在、且从 `parent_id` 向上追溯祖先链不经过 `id`（防环，违例抛 `400`）；
-     - 否则若传入 `permission_key`，按 `id ASC` `FOR UPDATE` 锁定目标行与全部受保护权限行（防止双管理员同时改名两条受保护权限）；若未改 key，仅 `FOR UPDATE` 锁定目标行（不存在 `404`）；
-     - 若 `permission_key` 与当前值字节不等：判重 `id != targetId AND is_del = 0`（冲突 `409`）；若原值属防自锁保护 key，执行防自锁校验（`409`）；
+     - 若传入非零 `parent_id` 或传入了 `permission_key`：按 `id ASC` `FOR UPDATE` 锁定全部 `permission_info` 行（含软删行与最小 id 锚点行，与并发创建锚点锁及 `PUT /admin/roles/:id/permissions` 的 `FOR SHARE` 互斥）；先检查目标 `id` 存在（否则 `404`）；传入非零 `parent_id` 时校验 `parent_id !== id`、父节点存在、且从 `parent_id` 向上追溯祖先链不经过 `id`（防环，违例抛 `400`）；
+     - 否则（未改 key 且不改父级），仅 `FOR UPDATE` 锁定目标行（不存在 `404`）；
+     - 若 `permission_key` 与当前值字节不等：先执行已绑定权限改名授权校验（目标权限存在任意未软删角色有效绑定时，操作者须同时持有 `rolePermissionInfo:savePermission`，否则 `403`）；判重 `id != targetId AND is_del = 0`（冲突 `409`）；若原值属防自锁保护 key，执行防自锁校验（`409`）；
      - 更新并写 `updated_by = operatorId`。
 5. **`DELETE /admin/permissions/:id`**：
    - 事务内依次 `FOR UPDATE` 锁定 `user_info(operatorId)`（已删 `401`），再按 `id ASC` `FOR UPDATE` 锁定目标行及全部受保护权限行（不存在 `404`）；
@@ -195,6 +194,9 @@ shoppingstore-api-nest/src/rbac/
 4. **修改权限标识（`PATCH /admin/permissions/:id`）**：
    - 仅当目标权限原 `permission_key` 属于 `{ 'permissionInfo:update', 'rolePermissionInfo:savePermission' }`、且新 `permission_key` 与原值不同（精确区分大小写校验是否仍匹配保护 key）时触发；
    - 计算改名后操作者是否仍持有原保护 key；若不再持有，抛 `409 Conflict('不能修改当前登录账号依赖的管理权限标识')`。
+5. **已绑定权限改名授权（`PATCH /admin/permissions/:id`）**：
+   - 仅当 `permission_key` 字节发生变化、且目标权限被任意未软删角色有效绑定时触发；
+   - 同事务校验操作者是否持有 `rolePermissionInfo:savePermission`；若未持有，抛 `403 ForbiddenException`，防止仅持有 `permissionInfo:update` 的账号通过改 key 变相获得角色授权能力。
 
 ---
 
@@ -231,5 +233,6 @@ shoppingstore-api-nest/src/rbac/
 
 - **跨模块角色删除与用户绑定的并发互斥**：`UserRepository.createByAdmin` 与 `UserRepository.replaceUserRoles` 均已升级为 `SELECT ... FROM role_info WHERE id IN (...) AND is_del = 0 ORDER BY id ASC FOR SHARE`，与 `DELETE /admin/roles/:id` 的 `FOR UPDATE` 同向锁序互斥，杜绝写入指向已软删角色的残留绑定行。
 - **单会话事务内行锁（替代独立命名锁池）**：所有唯一性写操作均在单一 InnoDB 事务内通过主键最小锚点行 `FOR UPDATE` 互斥（空表自动回退 `RepeatableRead` + 死锁重试），锁与事务同生共死，彻底消除双连接断连提交重复数据与会话锁泄漏；单机多实例均生效。
+- **锚点行串行化取舍**：不同账号的注册/改账号、不同角色的创建/改名均竞争同一张表的最小 id 锚点行，高并发写入时会串行等待；等待超过事务 `maxWait: 2s / timeout: 8s` 或锁超时统一返回 `409 Conflict(busyMessage)`。当前 RBAC 管理与注册写入频率低，可接受该吞吐取舍；若后续成为热点，可改为按业务键哈希槽位行加锁或补充 DB 唯一索引。
 - **无缓存实时查库**：权限变更与角色删除立即在下次请求生效，无需缓存失效机制；当前 RBAC 表仅几十行，实测延迟可忽略。
 - **回滚方案**：本模块完全零 DDL，且与现有路由零冲突；回滚只需撤销对应提交，数据库无任何不可逆状态变更。

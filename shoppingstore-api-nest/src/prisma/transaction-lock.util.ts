@@ -4,10 +4,11 @@ import type { PrismaService } from './prisma.service.js';
 
 export type AnchorLockTable = 'user_info' | 'role_info' | 'permission_info';
 
+// timeout 严格小于主连接池 socketTimeout(10s)，确保锁等待超时由 Prisma 抛出 P2028 而非驱动层断连
 export const UNIQUE_WRITE_TX_OPTIONS = {
   isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
   maxWait: 2_000,
-  timeout: 10_000,
+  timeout: 8_000,
 } as const;
 
 const EMPTY_TABLE_FALLBACK_MAX_ATTEMPTS = 3;
@@ -86,6 +87,50 @@ export function isInnoDbDeadlockError(error: unknown): boolean {
   return false;
 }
 
+export function isPrismaTransactionTimeoutError(error: unknown): boolean {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2028'
+  ) {
+    return true;
+  }
+  if (error instanceof Error) {
+    return /transaction already closed|transaction.*expired|P2028/i.test(
+      error.message,
+    );
+  }
+  return false;
+}
+
+export function isDriverConnectionTimeoutError(error: unknown): boolean {
+  const mysqlCode = readMysqlErrorCode(error);
+  if (
+    mysqlCode === 2013 ||
+    mysqlCode === '2013' ||
+    mysqlCode === 2006 ||
+    mysqlCode === '2006'
+  ) {
+    return true;
+  }
+  if (error instanceof Error) {
+    return /socket timeout|timed out|timeout|ECONNRESET|ETIMEDOUT|PROTOCOL_CONNECTION_LOST/i.test(
+      error.message,
+    );
+  }
+  return false;
+}
+
+export function isTransactionBusyError(error: unknown): boolean {
+  return (
+    isInnoDbLockWaitTimeoutError(error) ||
+    isInnoDbDeadlockError(error) ||
+    isPrismaTransactionTimeoutError(error) ||
+    isDriverConnectionTimeoutError(error)
+  );
+}
+
 export function mapUniqueWriteError(
   error: unknown,
   duplicateMessage: string,
@@ -94,7 +139,7 @@ export function mapUniqueWriteError(
   if (isPrismaUniqueError(error)) {
     throw new ConflictException(duplicateMessage);
   }
-  if (isInnoDbLockWaitTimeoutError(error)) {
+  if (isTransactionBusyError(error)) {
     throw new ConflictException(busyMessage);
   }
   throw error;

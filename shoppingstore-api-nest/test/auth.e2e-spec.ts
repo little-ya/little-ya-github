@@ -108,7 +108,7 @@ describe('Auth & RBAC (e2e)', () => {
 
     const mockPrisma = {
       $transaction: vi.fn(),
-      $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 1 }]),
       user_info: {
         findFirst: vi.fn(
           async ({

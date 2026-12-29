@@ -83,7 +83,7 @@ describe('transaction-lock.util', () => {
     });
   });
 
-  it('将 P2002 与 InnoDB 1205 锁等待超时映射为 409 ConflictException', async () => {
+  it('将 P2002 映射为 409，将 1205/1213/P2034/P2028 与驱动超时映射为 409 busy', async () => {
     const queryRaw = vi.fn().mockResolvedValue([{ id: 1 }]);
     const tx = { $queryRaw: queryRaw };
     const transaction = vi
@@ -124,6 +124,29 @@ describe('transaction-lock.util', () => {
         },
       ),
     ).rejects.toThrow(new ConflictException('权限操作请求处理中，请稍后重试'));
+
+    for (const busyError of [
+      { code: 'P2034' },
+      { code: 'P2028' },
+      { errno: 1213 },
+      new Error('Socket timeout'),
+    ]) {
+      await expect(
+        withAnchorRowLockedTransaction(
+          prisma,
+          {
+            table: 'permission_info',
+            duplicateMessage: '权限标识已存在',
+            busyMessage: '权限操作请求处理中，请稍后重试',
+          },
+          async () => {
+            throw busyError;
+          },
+        ),
+      ).rejects.toThrow(
+        new ConflictException('权限操作请求处理中，请稍后重试'),
+      );
+    }
 
     expect(isPrismaUniqueError({ code: 'P2002' })).toBe(true);
     expect(

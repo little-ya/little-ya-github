@@ -177,7 +177,7 @@ pnpm build             # 产物在 dist/
 | `shoppingCarRouter` | `cart` | 已完成（加购合并、列表汇总、修改数量/勾选、软删及 `POST /orders/from-cart` 结算闭环） |
 | `orderInfoRouter` / `orderDetailInfoService` | `order` | 已完成（库存扣减防超卖、事务下单、`order_no`、6 状态机与并发集成测试） |
 | `userAddressRouter` | `address` | 已完成（CRUD、默认/选中查询与互斥切换、单用户上限校验、跨用户隔离与软删除） |
-| `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 已完成（角色分页与全量下拉、角色 CRUD、角色权限差量替换、权限树与权限 CRUD、父级防环、并发命名锁与防自锁保护） |
+| `roleInfoRouter` / `permissionInfoRouter` / `rolePermissionInfoRouter` | `rbac` | 已完成（角色分页与全量下拉、角色 CRUD、角色权限差量替换、权限树与权限 CRUD、父级防环、事务内锚点行锁与防自锁保护） |
 
 ## 目录
 

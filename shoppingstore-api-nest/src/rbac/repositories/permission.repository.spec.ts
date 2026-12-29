@@ -239,6 +239,107 @@ describe('PermissionRepository', () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  it('updatePermission 未绑定角色的权限改名仅凭 permissionInfo:update 放行', async () => {
+    const updatedRecord = {
+      id: 99,
+      permission_name: '演示权限',
+      permission_type: 2,
+      permission_key: 'demo:renamed',
+      icon: null,
+      route_path: null,
+      component_path: null,
+      parent_id: 0,
+      sort: 0,
+      marks: null,
+      create_at: new Date(),
+      update_at: new Date(),
+    };
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: 2 }])
+        .mockResolvedValueOnce([{ id: 99, permission_key: 'demo:view' }]),
+      role_permission_info: {
+        findFirst: vi.fn().mockResolvedValue(null), // 未被任何有效角色绑定
+      },
+      user_role_info: { findMany: vi.fn() },
+      permission_info: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce(null) // 判重无冲突
+          .mockResolvedValueOnce(updatedRecord),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
+
+    const updated = await repo.updatePermission({
+      id: 99,
+      patch: { permission_key: 'demo:renamed' },
+      operatorId: 2,
+    });
+
+    expect(updated?.permission_key).toBe('demo:renamed');
+    expect(tx.user_role_info.findMany).not.toHaveBeenCalled();
+  });
+
+  it('updatePermission 已绑定角色的权限改名在持有 rolePermissionInfo:savePermission 时放行', async () => {
+    const updatedRecord = {
+      id: 99,
+      permission_name: '演示权限',
+      permission_type: 2,
+      permission_key: 'demo:renamed',
+      icon: null,
+      route_path: null,
+      component_path: null,
+      parent_id: 0,
+      sort: 0,
+      marks: null,
+      create_at: new Date(),
+      update_at: new Date(),
+    };
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: 2 }])
+        .mockResolvedValueOnce([{ id: 99, permission_key: 'demo:view' }]),
+      role_permission_info: {
+        findFirst: vi.fn().mockResolvedValue({ id: 500 }),
+        findMany: vi.fn().mockResolvedValue([
+          {
+            permission_info: {
+              permission_key: 'rolePermissionInfo:savePermission',
+            },
+          },
+        ]),
+      },
+      user_role_info: {
+        findMany: vi.fn().mockResolvedValue([{ role_id: 8 }]),
+      },
+      permission_info: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(updatedRecord),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const repo = new PermissionRepository({
+      $transaction: vi.fn((fn: (c: typeof tx) => unknown) => fn(tx)),
+    } as unknown as PrismaService);
+
+    const updated = await repo.updatePermission({
+      id: 99,
+      patch: { permission_key: 'demo:renamed' },
+      operatorId: 2,
+    });
+
+    expect(updated?.permission_key).toBe('demo:renamed');
+    expect(tx.permission_info.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it('softDeletePermission 存在未删除子权限时抛出 409，排除自身自引用脏数据', async () => {
     const tx = {
       $queryRaw: vi

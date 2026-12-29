@@ -126,7 +126,8 @@ export class AdminPermissionController {
     type: ApiErrorResponseDto,
   })
   @ApiForbiddenResponse({
-    description: '缺少 permissionInfo:update 权限',
+    description:
+      '缺少 permissionInfo:update 权限，或修改已绑定角色权限的 permission_key 但缺少 rolePermissionInfo:savePermission 权限',
     type: ApiErrorResponseDto,
   })
   update(

@@ -390,7 +390,7 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     expect(uniqueIds.has(perm2.id)).toBe(false);
   });
 
-  it('跨账号 + 跨角色 + 跨权限 12 路不同键混合并发共享 4 槽位，在默认连接池下零死锁零超时', async () => {
+  it('跨账号 + 跨角色 + 跨权限 12 路不同键混合并发经锚点行串行化，在默认连接池下零死锁零超时', async () => {
     const operatorId = await createIsolatedOperator('mixed_pool');
     const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
 
