@@ -325,12 +325,15 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
     }
   });
 
-  it('并发替换角色权限与删除目标权限严格互斥，无重复绑定且最终状态一致', async () => {
-    const operatorId = await createIsolatedOperator('rp_race');
+  it('并发替换角色权限与删除目标权限严格互斥（多独立操作者真并发），无重复绑定且最终状态一致', async () => {
+    const setupOperatorId = await createIsolatedOperator('rp_race_setup');
+    const opReplace1 = await createIsolatedOperator('rp_race_rep1');
+    const opReplace2 = await createIsolatedOperator('rp_race_rep2');
+    const opDelete = await createIsolatedOperator('rp_race_del');
     const suffix = `${Date.now()}_${Math.floor(Math.random() * 100_000)}`;
     const role = await roleService.create(
       { role_name: `rbac_conc_rp_role_${suffix}` },
-      operatorId,
+      setupOperatorId,
     );
     const perm1 = await permissionService.create(
       {
@@ -338,7 +341,7 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
         permission_type: 2,
         permission_key: `rbac:keep_${suffix}`,
       },
-      operatorId,
+      setupOperatorId,
     );
     const perm2 = await permissionService.create(
       {
@@ -346,26 +349,28 @@ describe('RBAC Concurrency Integration (Real MySQL InnoDB)', () => {
         permission_type: 2,
         permission_key: `rbac:drop_${suffix}`,
       },
-      operatorId,
+      setupOperatorId,
     );
     createdRoleIds.push(role.id);
     createdPermissionIds.push(perm1.id, perm2.id);
 
-    const results = await Promise.allSettled([
+    // 使用 3 个独立操作者绕开 user_info(operatorId) 串行化，真正并发竞争 permission_info 行锁
+    const [replaceRes1, replaceRes2, deleteRes] = await Promise.allSettled([
       roleService.replaceRolePermissions(
         role.id,
         { permission_ids: [perm1.id, perm2.id] },
-        operatorId,
+        opReplace1,
       ),
       roleService.replaceRolePermissions(
         role.id,
         { permission_ids: [perm1.id, perm2.id] },
-        operatorId,
+        opReplace2,
       ),
-      permissionService.remove(perm2.id, operatorId),
+      permissionService.remove(perm2.id, opDelete),
     ]);
 
-    for (const res of results) {
+    expect(deleteRes.status).toBe('fulfilled');
+    for (const res of [replaceRes1, replaceRes2]) {
       if (res.status === 'rejected') {
         expect(
           res.reason instanceof BadRequestException ||

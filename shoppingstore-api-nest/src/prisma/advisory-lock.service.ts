@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
 import {
   type AdvisoryLockConnection,
@@ -9,6 +14,7 @@ import {
 
 export const ADVISORY_LOCK_WAIT_SECONDS = 3;
 export const ADVISORY_LOCK_TX_TIMEOUT_MS = 15_000;
+export const ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS = 6_000;
 export const ADVISORY_LOCK_RELEASE_TIMEOUT_MS = 3_000;
 export const MAX_CONCURRENT_ADVISORY_LOCKS = 4;
 
@@ -89,6 +95,47 @@ const GET_LOCK_SQL = `
 
 const RELEASE_LOCK_SQL = 'SELECT RELEASE_LOCK(?) AS released';
 
+type RawLockResult = number | bigint | string | null | undefined;
+
+function isMySqlLockSuccess(rawResult: RawLockResult): boolean {
+  return rawResult === 1 || rawResult === 1n || rawResult === '1';
+}
+
+function classifyGetLockResult(
+  rawLocked: RawLockResult,
+): 'acquired' | 'busy' | 'error' {
+  if (isMySqlLockSuccess(rawLocked)) {
+    return 'acquired';
+  }
+  if (rawLocked === 0 || rawLocked === 0n || rawLocked === '0') {
+    return 'busy';
+  }
+  return 'error';
+}
+
+async function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new ServiceUnavailableException(timeoutMessage));
+        }, timeoutMs);
+        timeoutHandle.unref();
+      }),
+    ]);
+  } finally {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
 @Injectable()
 export class AdvisoryLockService {
   private readonly logger = new Logger(AdvisoryLockService.name);
@@ -132,6 +179,7 @@ export class AdvisoryLockService {
         trimmedKey,
         duplicateMessage,
         busyMessage,
+        txTimeoutMs,
         fn,
       );
     }
@@ -163,17 +211,27 @@ export class AdvisoryLockService {
     trimmedKey: string,
     duplicateMessage: string,
     busyMessage: string,
+    txTimeoutMs: number,
     fn: () => Promise<T>,
   ): Promise<T> {
     const fallbackLogKey = buildAdvisoryLockKey(namespace, trimmedKey);
-    const conn = await lockPool.getConnection();
+    const acquireTimeoutMs = Math.max(
+      1,
+      Math.min(txTimeoutMs, ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS),
+    );
+
+    const conn = await this.acquireConnectionWithTimeout(
+      lockPool,
+      acquireTimeoutMs,
+      fallbackLogKey,
+    );
     let lockAcquired = false;
     let resolvedLockKey = fallbackLogKey;
     let mustDestroyConnection = false;
 
     try {
-      const lockRows = await conn.query<
-        Array<{ locked: number | bigint | null; lockKey?: string | null }>
+      const getLockPromise = conn.query<
+        Array<{ locked: RawLockResult; lockKey?: string | null }>
       >(GET_LOCK_SQL, [
         namespace,
         trimmedKey,
@@ -181,9 +239,26 @@ export class AdvisoryLockService {
         namespace,
         trimmedKey,
       ]);
+      // 防止超时后原 Promise 延迟 reject 触发 unhandledRejection
+      getLockPromise.catch(() => undefined);
 
-      if (Number(lockRows[0]?.locked) !== 1) {
+      const lockRows = await runWithTimeout(
+        getLockPromise,
+        acquireTimeoutMs,
+        '获取分布式锁超时，请稍后重试',
+      );
+
+      const rawLocked = lockRows[0]?.locked;
+      const lockState = classifyGetLockResult(rawLocked);
+      if (lockState === 'busy') {
         throw new ConflictException(busyMessage);
+      }
+      if (lockState === 'error') {
+        mustDestroyConnection = true;
+        this.logger.error(
+          `Unexpected GET_LOCK result (${String(rawLocked)}) for ${fallbackLogKey}; destroying lock connection`,
+        );
+        throw new ServiceUnavailableException('分布式锁服务异常，请稍后重试');
       }
 
       lockAcquired = true;
@@ -195,6 +270,8 @@ export class AdvisoryLockService {
       }
 
       try {
+        // 业务写操作由各调用方受控的数据库事务（NESTED_LOCKED_TX_OPTIONS）限流与超时，
+        // 绝不在外部用 Promise.race 提前释放锁，确保写操作提交或回滚结束后才释放命名锁
         return await fn();
       } catch (error) {
         if (isPrismaUniqueError(error)) {
@@ -204,7 +281,7 @@ export class AdvisoryLockService {
       }
     } catch (error) {
       if (!lockAcquired && !(error instanceof ConflictException)) {
-        // GET_LOCK 查询中途异常（例如网络超时或中断）时锁状态未知，强制销毁连接避免归还持锁会话
+        // GET_LOCK 查询超时、返回 NULL 或网络异常时锁状态未知，强制销毁连接避免归还持锁会话
         mustDestroyConnection = true;
       }
       throw error;
@@ -220,17 +297,7 @@ export class AdvisoryLockService {
       }
 
       if (mustDestroyConnection) {
-        try {
-          conn.destroy();
-        } catch (destroyError) {
-          this.logger.error(
-            `Failed to destroy lock connection for ${resolvedLockKey}: ${
-              destroyError instanceof Error
-                ? destroyError.message
-                : String(destroyError)
-            }`,
-          );
-        }
+        this.safeDestroyConnection(conn, resolvedLockKey);
       } else {
         try {
           await conn.release();
@@ -242,13 +309,54 @@ export class AdvisoryLockService {
                 : String(releaseConnError)
             }`,
           );
-          try {
-            conn.destroy();
-          } catch {
-            // 忽略二次销毁异常
-          }
+          this.safeDestroyConnection(conn, resolvedLockKey);
         }
       }
+    }
+  }
+
+  private async acquireConnectionWithTimeout(
+    lockPool: AdvisoryLockPool,
+    timeoutMs: number,
+    lockKeyForLog: string,
+  ): Promise<AdvisoryLockConnection> {
+    let timedOut = false;
+    const connPromise = lockPool.getConnection();
+    connPromise.then(
+      (lateConn) => {
+        if (timedOut) {
+          this.safeDestroyConnection(lateConn, lockKeyForLog);
+        }
+      },
+      () => undefined,
+    );
+
+    try {
+      return await runWithTimeout(
+        connPromise,
+        timeoutMs,
+        '获取分布式锁连接超时，请稍后重试',
+      );
+    } catch (error) {
+      timedOut = true;
+      throw error;
+    }
+  }
+
+  private safeDestroyConnection(
+    conn: AdvisoryLockConnection,
+    lockKey: string,
+  ): void {
+    try {
+      conn.destroy();
+    } catch (destroyError) {
+      this.logger.error(
+        `Failed to destroy lock connection for ${lockKey}: ${
+          destroyError instanceof Error
+            ? destroyError.message
+            : String(destroyError)
+        }`,
+      );
     }
   }
 
@@ -256,26 +364,20 @@ export class AdvisoryLockService {
     conn: AdvisoryLockConnection,
     lockKey: string,
   ): Promise<boolean> {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
-      const rows = await Promise.race([
-        conn.query<Array<{ released: number | bigint | null }>>(
-          RELEASE_LOCK_SQL,
-          [lockKey],
-        ),
-        new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(
-              new Error(
-                `RELEASE_LOCK timed out after ${ADVISORY_LOCK_RELEASE_TIMEOUT_MS}ms`,
-              ),
-            );
-          }, ADVISORY_LOCK_RELEASE_TIMEOUT_MS);
-          timeoutHandle.unref();
-        }),
-      ]);
+      const releasePromise = conn.query<Array<{ released: RawLockResult }>>(
+        RELEASE_LOCK_SQL,
+        [lockKey],
+      );
+      releasePromise.catch(() => undefined);
 
-      if (Number(rows[0]?.released) === 1) {
+      const rows = await runWithTimeout(
+        releasePromise,
+        ADVISORY_LOCK_RELEASE_TIMEOUT_MS,
+        `RELEASE_LOCK timed out after ${ADVISORY_LOCK_RELEASE_TIMEOUT_MS}ms`,
+      );
+
+      if (isMySqlLockSuccess(rows[0]?.released)) {
         return true;
       }
       this.logger.error(
@@ -291,10 +393,6 @@ export class AdvisoryLockService {
         }`,
       );
       return false;
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
     }
   }
 
@@ -313,7 +411,7 @@ export class AdvisoryLockService {
         async (lockTx) => {
           const lockRows = await lockTx.$queryRaw<
             Array<{
-              locked: number | bigint | null;
+              locked: RawLockResult;
               lockKey?: string | null;
             }>
           >`
@@ -346,8 +444,18 @@ export class AdvisoryLockService {
                 )
               ) AS lockKey
           `;
-          if (Number(lockRows[0]?.locked) !== 1) {
+          const rawLocked = lockRows[0]?.locked;
+          const lockState = classifyGetLockResult(rawLocked);
+          if (lockState === 'busy') {
             throw new ConflictException(busyMessage);
+          }
+          if (lockState === 'error') {
+            this.logger.error(
+              `Unexpected GET_LOCK result (${String(rawLocked)}) for ${fallbackLogKey}`,
+            );
+            throw new ServiceUnavailableException(
+              '分布式锁服务异常，请稍后重试',
+            );
           }
 
           const resolvedLockKey =

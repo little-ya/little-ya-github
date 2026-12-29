@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { NESTED_LOCKED_TX_OPTIONS } from '../prisma/advisory-lock.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AccountLockService } from './account-lock.service.js';
 import type {
@@ -103,29 +104,33 @@ export class AuthService {
 
     const created = await this.accountLockService.withAccountLock(
       account,
-      async () => {
-        // 在独立自动提交连接上完成判重与插入，确保 INSERT 提交后再释放 GET_LOCK，消除 MVCC 竞态
-        const existing = await this.prisma.user_info.findFirst({
-          where: { account, is_del: false },
-          select: { id: true },
-        });
-        if (existing) {
-          throw new ConflictException('账号已存在');
-        }
+      () =>
+        this.prisma.$transaction(
+          async (tx) => {
+            // 在受控超时事务内完成判重与插入，确保提交/回滚完成后再释放命名锁
+            const existing = await tx.user_info.findFirst({
+              where: { account, is_del: false },
+              select: { id: true },
+            });
+            if (existing) {
+              throw new ConflictException('账号已存在');
+            }
 
-        return this.prisma.user_info.create({
-          data: {
-            account,
-            password: passwordHash,
-            nick_name: dto.nick_name?.trim() || account,
-            avatar: dto.avatar?.trim() ?? '',
-            telephone: dto.telephone?.trim() ?? '',
-            email: dto.email?.trim() ?? '',
-            create_at: new Date(),
+            return tx.user_info.create({
+              data: {
+                account,
+                password: passwordHash,
+                nick_name: dto.nick_name?.trim() || account,
+                avatar: dto.avatar?.trim() ?? '',
+                telephone: dto.telephone?.trim() ?? '',
+                email: dto.email?.trim() ?? '',
+                create_at: new Date(),
+              },
+              select: SAFE_USER_SELECT,
+            });
           },
-          select: SAFE_USER_SELECT,
-        });
-      },
+          NESTED_LOCKED_TX_OPTIONS,
+        ),
     );
 
     const accessToken = await this.signToken(created.id, created.account);

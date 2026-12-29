@@ -8,6 +8,7 @@ import {
 import { AccountLockService } from '../../auth/account-lock.service.js';
 import type { SafeUserDto } from '../../auth/dto/auth-response.dto.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { NESTED_LOCKED_TX_OPTIONS } from '../../prisma/advisory-lock.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { UserRoleSummaryDto } from '../dto/user-response.dto.js';
 import { DEFAULT_BUYER_ROLE_ID } from '../user.constants.js';
@@ -525,7 +526,7 @@ export class UserRepository {
             roles: rolesToAssign,
           };
         },
-        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        NESTED_LOCKED_TX_OPTIONS,
       ),
     );
   }
@@ -605,7 +606,9 @@ export class UserRepository {
             roles: rolesByUserId.get(user.id) ?? [],
           };
         },
-        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        input.patch.account !== undefined
+          ? NESTED_LOCKED_TX_OPTIONS
+          : { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
       );
 
     if (input.patch.account !== undefined) {

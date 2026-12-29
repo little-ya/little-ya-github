@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { AccountLockService } from '../../auth/account-lock.service.js';
 import {
   AdvisoryLockService,
@@ -228,11 +228,131 @@ describe('RbacLockService & shared AdvisoryLockService', () => {
     expect(destroyBroken).toHaveBeenCalledTimes(1);
     expect(releaseBroken).not.toHaveBeenCalled();
 
-    // RELEASE_LOCK 返回 0（异常状态）：同样销毁物理连接
+    // RELEASE_LOCK 返回 0（异常状态）：保留业务返回值并销毁物理连接
     await expect(
       rbacLock.withRoleNameLock('zero', async () => 'done-3'),
     ).resolves.toBe('done-3');
     expect(destroyZero).toHaveBeenCalledTimes(1);
     expect(releaseZero).not.toHaveBeenCalled();
+  });
+
+  it('独立锁池路径：GET_LOCK 返回 NULL 视为服务端异常（503）并销毁连接，不当作普通 409 归还', async () => {
+    const releaseNull = vi.fn();
+    const destroyNull = vi.fn();
+    const nullConn = {
+      query: vi.fn().mockResolvedValueOnce([{ locked: null }]),
+      release: releaseNull,
+      destroy: destroyNull,
+    };
+
+    const prismaWithPool = {
+      getAdvisoryLockPool: vi.fn().mockResolvedValue({
+        getConnection: vi.fn().mockResolvedValue(nullConn),
+      }),
+    } as unknown as PrismaService;
+
+    const advisoryLock = new AdvisoryLockService(prismaWithPool);
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'null_case',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+        },
+        async () => 'never',
+      ),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(destroyNull).toHaveBeenCalledTimes(1);
+    expect(releaseNull).not.toHaveBeenCalled();
+  });
+
+  it('独立锁池路径：GET_LOCK 与 getConnection 挂起超过超时上限时销毁连接并释放信号量槽位', async () => {
+    const destroyHanging = vi.fn();
+    const releaseHanging = vi.fn();
+    const hangingConn = {
+      query: vi.fn(() => new Promise(() => {})),
+      release: releaseHanging,
+      destroy: destroyHanging,
+    };
+
+    const destroyLate = vi.fn();
+    let resolveLateConn!: (conn: unknown) => void;
+    const lateConnPromise = new Promise((resolve) => {
+      resolveLateConn = resolve;
+    });
+
+    const normalConn = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ locked: 1, lockKey: 'rbac:role:next' }])
+        .mockResolvedValueOnce([{ released: 1 }]),
+      release: vi.fn(),
+      destroy: vi.fn(),
+    };
+
+    const getConnection = vi
+      .fn()
+      .mockResolvedValueOnce(hangingConn)
+      .mockReturnValueOnce(lateConnPromise)
+      .mockResolvedValueOnce(normalConn);
+
+    const prismaWithPool = {
+      getAdvisoryLockPool: vi.fn().mockResolvedValue({ getConnection }),
+    } as unknown as PrismaService;
+
+    const advisoryLock = new AdvisoryLockService(prismaWithPool);
+
+    // 1) GET_LOCK 挂起超时 -> 503 + 销毁连接
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'hang_get_lock',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+          txTimeoutMs: 30,
+        },
+        async () => 'never',
+      ),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(destroyHanging).toHaveBeenCalledTimes(1);
+    expect(releaseHanging).not.toHaveBeenCalled();
+
+    // 2) getConnection 挂起超时 -> 503，且迟到连接 resolve 后自动销毁
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'hang_get_conn',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+          txTimeoutMs: 30,
+        },
+        async () => 'never',
+      ),
+    ).rejects.toThrow(ServiceUnavailableException);
+
+    resolveLateConn({
+      query: vi.fn(),
+      release: vi.fn(),
+      destroy: destroyLate,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(destroyLate).toHaveBeenCalledTimes(1);
+
+    // 3) 槽位已正常归还，后续请求可立即成功执行
+    await expect(
+      advisoryLock.withLock(
+        {
+          namespace: 'rbac:role:',
+          key: 'normal_after_timeout',
+          duplicateMessage: 'dup',
+          busyMessage: 'busy',
+          txTimeoutMs: 500,
+        },
+        async () => 'recovered',
+      ),
+    ).resolves.toBe('recovered');
   });
 });

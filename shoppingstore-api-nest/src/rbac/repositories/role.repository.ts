@@ -101,25 +101,30 @@ export class RoleRepository {
     role_name: string;
     operatorId: number;
   }): Promise<RoleRecord> {
-    return this.rbacLock.withRoleNameLock(input.role_name, async () => {
-      const existing = await this.prisma.role_info.findFirst({
-        where: { role_name: input.role_name, is_del: false },
-        select: { id: true },
-      });
-      if (existing) {
-        throw new ConflictException('角色名称已存在');
-      }
+    return this.rbacLock.withRoleNameLock(input.role_name, () =>
+      this.prisma.$transaction(
+        async (tx) => {
+          const existing = await tx.role_info.findFirst({
+            where: { role_name: input.role_name, is_del: false },
+            select: { id: true },
+          });
+          if (existing) {
+            throw new ConflictException('角色名称已存在');
+          }
 
-      return this.prisma.role_info.create({
-        data: {
-          role_name: input.role_name,
-          create_at: new Date(),
-          is_del: false,
-          created_by: input.operatorId,
+          return tx.role_info.create({
+            data: {
+              role_name: input.role_name,
+              create_at: new Date(),
+              is_del: false,
+              created_by: input.operatorId,
+            },
+            select: ROLE_SELECT,
+          });
         },
-        select: ROLE_SELECT,
-      });
-    });
+        NESTED_LOCKED_TX_OPTIONS,
+      ),
+    );
   }
 
   updateRole(input: {

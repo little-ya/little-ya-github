@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   OnModuleDestroy,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -22,6 +23,8 @@ export interface AdvisoryLockPool {
 }
 
 const ADVISORY_LOCK_POOL_CONNECTION_LIMIT = 4;
+const ADVISORY_LOCK_CONNECT_TIMEOUT_MS = 2_000;
+const ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS = 3_000;
 
 export function poolConfigFromUrl(
   databaseUrl: string,
@@ -46,6 +49,7 @@ export function poolConfigFromUrl(
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleDestroy {
+  private readonly logger = new Logger(PrismaService.name);
   private readonly lockPoolConfig: ReturnType<typeof poolConfigFromUrl>;
   private isDestroyed = false;
   private advisoryLockAdapterPromise?: Promise<
@@ -68,6 +72,7 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
   /**
    * 懒加载独立的 MySQL 命名锁连接池（与 Prisma 业务连接池物理隔离）：
    * - 避免外层持锁连接占满业务连接池；
+   * - 仅配置 connectTimeout / acquireTimeout（不设 mariadb 全局 TCP 空闲 socketTimeout，避免业务写期间或池内空闲连接被误杀提前放锁；GET_LOCK / RELEASE_LOCK 挂起由 AdvisoryLockService 应用层超时 + conn.destroy() 兜底）；
    * - 支持释放锁失败或超时时直接 conn.destroy() 物理断连，确保 MySQL 立即释放会话级 GET_LOCK。
    */
   async getAdvisoryLockPool(): Promise<AdvisoryLockPool> {
@@ -79,6 +84,8 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
         {
           ...this.lockPoolConfig,
           connectionLimit: ADVISORY_LOCK_POOL_CONNECTION_LIMIT,
+          connectTimeout: ADVISORY_LOCK_CONNECT_TIMEOUT_MS,
+          acquireTimeout: ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS,
         },
         { database: this.lockPoolConfig.database },
       );
@@ -99,11 +106,29 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
     const adapterPromise = this.advisoryLockAdapterPromise;
     this.advisoryLockAdapterPromise = undefined;
     if (adapterPromise) {
+      let adapter: Awaited<ReturnType<PrismaMariaDb['connect']>> | undefined;
       try {
-        const adapter = await adapterPromise;
-        await adapter.dispose();
-      } catch {
-        // 忽略未建立成功的锁池清理异常，确保主连接池继续正常断开
+        adapter = await adapterPromise;
+      } catch (initError) {
+        this.logger.warn(
+          `Skipping advisory lock pool dispose because pool initialization failed: ${
+            initError instanceof Error ? initError.message : String(initError)
+          }`,
+        );
+      }
+
+      if (adapter) {
+        try {
+          await adapter.dispose();
+        } catch (disposeError) {
+          this.logger.error(
+            `Failed to dispose advisory lock pool during shutdown: ${
+              disposeError instanceof Error
+                ? disposeError.message
+                : String(disposeError)
+            }`,
+          );
+        }
       }
     }
     await this.$disconnect();

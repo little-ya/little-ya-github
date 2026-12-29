@@ -20,13 +20,19 @@ function createPassthroughLock(): RbacLockService {
 }
 
 describe('RoleRepository', () => {
-  it('createRole 重名时抛出 409 Conflict', async () => {
+  it('createRole 重名时抛出 409 Conflict（且受有界事务超时保护）', async () => {
     const createMock = vi.fn();
-    const prisma = {
+    const tx = {
       role_info: {
         findFirst: vi.fn().mockResolvedValue({ id: 5 }),
         create: createMock,
       },
+    };
+    const transactionMock = vi.fn((fn: (client: typeof tx) => unknown) =>
+      fn(tx),
+    );
+    const prisma = {
+      $transaction: transactionMock,
     } as unknown as PrismaService;
 
     const repo = new RoleRepository(prisma, createPassthroughLock());
@@ -34,6 +40,10 @@ describe('RoleRepository', () => {
       repo.createRole({ role_name: '运营', operatorId: 1 }),
     ).rejects.toThrow(ConflictException);
     expect(createMock).not.toHaveBeenCalled();
+    expect(transactionMock).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ maxWait: 1_500, timeout: 4_000 }),
+    );
   });
 
   it('softDeleteRole 级联软删 role_info、user_role_info 与 role_permission_info', async () => {
